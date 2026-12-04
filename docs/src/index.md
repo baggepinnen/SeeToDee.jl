@@ -37,7 +37,7 @@ The following methods are available
 - [`SeeToDee.SimpleColloc`](@ref) A [textbook](https://www.equalsharepress.com/media/NMFSC.pdf) implementation of a direct collocation method with ZoH input. Supports stiff differential-algebraic equations (DAE) and fully implicit form $0 = F(ẋ, x, u, p, t)$.
 - [`SeeToDee.Trapezoidal`](@ref) Trapezoidal integration with ZoH input. Supports stiff differential-algebraic equations (DAE). Second-order accurate and A-stable.
 - [`SeeToDee.BackwardEuler`](@ref) Backward Euler integration with ZoH input. Supports stiff differential-algebraic equations (DAE) and fully implicit form. First-order accurate and unconditionally stable (A-stable), simpler than Trapezoidal but requires smaller steps or supersampling for accuracy.
-- [`SeeToDee.AdaptiveStep`](@ref) A wrapper that enables automatic step subdivision for taking arbitrary-length steps with any integrator. Note: this does not use error control, it only makes sure that the step size never exceeds that of the base integrator, `Ts / supersample`.
+- [`SeeToDee.AdaptiveStep`](@ref) A wrapper that enables automatic step subdivision for taking arbitrary-length steps with any integrator that accepts the keyword argument `Ts` at call time. Note: this does not use error control, it only makes sure that the step size never exceeds that of the base integrator, `Ts / supersample`.
 - [`SeeToDee.SuperSampler`](@ref) A wrapper that enables supersampling for integrators without built-in supersample support (like `Trapezoidal`, `BackwardEuler`, `SimpleColloc`). Takes multiple internal steps to improve accuracy.
 - [`SeeToDee.SwitchingIntegrator`](@ref) A wrapper that switches between two different integrators based on a user-defined condition. Useful for adaptive selection of integration methods based on state, time, or parameters.
 
@@ -172,7 +172,7 @@ end
 ```
 
 ### Using AdaptiveStep for arbitrary step sizes
-The `AdaptiveStep` wrapper allows you to take arbitrary step sizes with any integrator by automatically subdividing large steps:
+The `AdaptiveStep` wrapper allows you to take arbitrary step sizes with any integrator that accepts the keyword argument `Ts` at call time by automatically subdividing large steps:
 
 ```@example STEP
 # Create an adaptive wrapper around the RK4 integrator
@@ -190,7 +190,7 @@ x1_adaptive = adaptive_rk(x0, u0, p, 0; Ts=large_step)
 x_manual = x0
 for i in 1:10
     global x_manual
-    x_manual = discrete_dynamics_rk(x_manual, u0, p, (i-1)*0.005; Ts=0.005)
+    x_manual = discrete_dynamics_rk(x_manual, u0, p, (i-1)*0.005; Ts=0.005, supersample=1)
 end
 
 @test x1_adaptive ≈ x_manual rtol=1e-8  # Should be nearly identical
