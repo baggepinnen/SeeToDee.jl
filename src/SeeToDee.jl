@@ -850,13 +850,11 @@ If the integrator uses the fully implicit form (`residual = true`), the algebrai
 
 # Arguments:
 - `integ`: An intergrator like [`SeeToDee.SimpleColloc`](@ref)
-- `x0`: Initial state descriptor (differential and algebraic variables, where the algebraic variables comes last)
+- `x0`: Initial state descriptor (differential and algebraic variables, where the algebraic variables are the entries `integ.a_inds`). `x0` may be a static array, it is not modified.
 """
 function initialize(integ, x0, u, p, t=0.0, args...; solver = integ.solver, abstol = integ.abstol)
     (; dyn, nx, nu) = integ
     # u = zeros(nu)
-    x0 = copy(x0)
-    diffinds = integ.x_inds
     alginds = integ.a_inds
     residual = hasproperty(integ, :residual) && integ.residual
     evaldyn = if residual
@@ -865,16 +863,27 @@ function initialize(integ, x0, u, p, t=0.0, args...; solver = integ.solver, abst
         x -> dyn(x, u, p, t, args...)
     end
     res0 = evaldyn(x0)
-    norm(res0[alginds]) < abstol && return x0
-    res = function (z, _)
-        x0T = eltype(z).(x0)
-        x0T[alginds] .= z
-        evaldyn(x0T)[alginds]
-    end
+    norm(res0[alginds]) < abstol && return copy(x0)
+    res = (z, _) -> evaldyn(_with_entries(x0, alginds, z))[alginds]
     problem = NonlinearProblem(res, x0[alginds], p)
     solution = solve(problem, solver; abstol)
-    x0[alginds] .= solution.u
-    x0
+    _with_entries(x0, alginds, solution.u)
+end
+
+# Copy of `x` with the entries `inds` replaced by the entries of `z`, with the element type
+# promoted to that of `z`, e.g., dual numbers during the Jacobian evaluation of the solver.
+function _with_entries(x::StaticVector{N}, inds, z) where N
+    y = MVector{N, promote_type(eltype(x), eltype(z))}(x)
+    for (j, i) in enumerate(inds)
+        y[i] = z[j]
+    end
+    similar_type(x, eltype(y))(y)
+end
+function _with_entries(x::AbstractVector, inds, z)
+    y = similar(x, promote_type(eltype(x), eltype(z)))
+    copyto!(y, x)
+    y[inds] .= z
+    y
 end
 
 

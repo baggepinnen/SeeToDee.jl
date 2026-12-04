@@ -344,6 +344,31 @@ end
         # @btime $disc_etdrk4($x0, $u0, 0, 0.0) # 57.383 ns (0 allocations: 0 bytes)
     end
 
+    @testset "initialize with static state descriptors" begin
+        @info "Testing initialize with static state descriptors"
+        # State descriptor [z; x] with the algebraic equation z^3 + z = x
+        f_zx(s, u, p, t) = SA[s[1]^3 + s[1] - s[2], -s[1]]
+        f_zx_res(ds, s, u, p, t) = SA[s[1]^3 + s[1] - s[2], -s[1] - ds[2]]
+        integs = (
+            SeeToDee.SimpleColloc(f_zx, 0.1, [2], [1], 0; n = 3, abstol = 1e-12),
+            SeeToDee.Trapezoidal(f_zx, 0.1, [2], [1], 0; abstol = 1e-12),
+            SeeToDee.BackwardEuler(f_zx, 0.1, SA[2], SA[1], 0; abstol = 1e-12),
+            SeeToDee.Trapezoidal(f_zx_res, 0.1, [2], [1], 0; abstol = 1e-12, residual = true),
+        )
+        for integ in integs, s0 in (SA[0.0, 10.0], [0.0, 10.0], MVector(0.0, 10.0))
+            s0_copy = copy(s0)
+            s = SeeToDee.initialize(integ, s0, 0, 0)
+            @test typeof(s) == typeof(s0)
+            @test s[2] == 10.0
+            @test s[1]^3 + s[1] ≈ 10 rtol = 1e-10
+            @test s0 == s0_copy # The input is not modified
+            # A consistent state descriptor is returned unchanged, as a copy
+            s1 = SeeToDee.initialize(integ, s, 0, 0)
+            @test s1 == s
+            s isa SVector || @test s1 !== s
+        end
+    end
+
     @testset "batch" begin
         @info "Testing batch"
         include("test_batch.jl")
