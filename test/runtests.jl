@@ -367,6 +367,16 @@ end
             @test s1 == s
             s isa SVector || @test s1 !== s
         end
+        # Review cases: BigFloat in a SizedVector, a view, and integer differential variables
+        g(s, u, p, t) = [s[1] - s[2] / 2, -s[1]]
+        integ_g = SeeToDee.Trapezoidal(g, 0.1, [2], [1], 0)
+        s = SeeToDee.initialize(integ_g, SizedVector{2}(BigFloat[0, 3]), 0, 0)
+        @test s isa SizedVector{2, BigFloat} && s ≈ [1.5, 3]
+        @test SeeToDee.initialize(integ_g, view([0.0, 3.0], :), 0, 0) ≈ [1.5, 3]
+        h(s, u, p, t) = [s[1] - 1.0, zero(s[2])]
+        integ_h = SeeToDee.Trapezoidal(h, 0.1, [2], SA[1], 0)
+        @test SeeToDee.initialize(integ_h, [0, 2^53 + 1], 0, 0) == [1, 2^53 + 1]
+        @inferred SeeToDee.initialize(integ_h, [0.0, 2.0], 0, 0)
     end
 
     @testset "batch" begin
