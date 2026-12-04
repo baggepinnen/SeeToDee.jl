@@ -69,5 +69,19 @@ dae_impossible(xz, u, p, t) = SA[-xz[1], xz[2]^2 + 1]
         ncalls[] = 0
         SeeToDee.Trapezoidal(counting, Ts / 4, 1, 1, 1)(xz_bad, u, 0, 0.0; return_retcode = Val(true))
         @test n_one_step == ncalls[]
+
+        # A failure in the second internal step is reported, and the remaining steps are not taken.
+        nsteps = Ref(0)
+        second_fails(xz, u, p, t) = t >= 1.5Ts / 4 ? dae_impossible(xz, u, p, t) : dae_solvable(xz, u, p, t)
+        integ2 = SeeToDee.Trapezoidal(second_fails, Ts, 1, 1, 1)
+        counted = (x, u, p, t; kw...) -> (nsteps[] += 1; integ2(x, u, p, t; kw...))
+        _, retcode = SeeToDee.SuperSampler(counted, 4)(SA[2.0, 1.0], u, 0, 0.0; Ts, return_retcode = Val(true))
+        @test !successful_retcode(retcode)
+        @test nsteps[] == 2
+    end
+
+    @testset "AdaptiveStep" begin
+        integ = SeeToDee.Trapezoidal(dae_solvable, Ts, 1, 1, 1)
+        @test_throws ArgumentError SeeToDee.AdaptiveStep(integ)(xz, u, 0, 0.0; Ts, return_retcode = Val(true))
     end
 end

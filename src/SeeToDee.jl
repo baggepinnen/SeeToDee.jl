@@ -12,12 +12,9 @@ abstract type AbstractIntegrator <: Function end
 _step_result(::Val{false}, x, retcode) = x
 _step_result(::Val{true}, x, retcode) = (x, retcode)
 
-function _warn_failure(::Val{false}, retcode)
-    SciMLBase.successful_retcode(retcode) ||
-        @warn "Nonlinear solve failed to converge" retcode maxlog=10
-    nothing
-end
-_warn_failure(::Val{true}, retcode) = nothing
+# The return code of a problem constructed in `initialize` is not inferred.
+_initialize_result(::Val{false}, x, retcode) = x
+_initialize_result(::Val{true}, x, retcode) = (x, retcode::SciMLBase.ReturnCode.T)
 
 
 """
@@ -67,6 +64,7 @@ x_next = adaptive_integrator(x, u, p, t; Ts=0.3)  # Uses supersample=6 internall
 - For explicit integrators (`Rk4`, `Rk3`, `ForwardEuler`, `Heun`), uses built-in supersample mechanism
 - For implicit integrators (`SimpleColloc`, `Trapezoidal`), performs manual step subdivision
 - When `Ts ≤ largest_Ts`, calls the integrator directly without subdivision
+- The keyword argument `return_retcode = Val(true)` is not supported, see [`SuperSampler`](@ref) for the return code of the steps of an implicit integrator
 
 # Examples
 ```julia
@@ -100,7 +98,9 @@ end
 
 AdaptiveStep(integ) = AdaptiveStep(integ, integ.Ts/(hasproperty(integ, :supersample) ? integ.supersample : 1.0))
 
-function (as::AdaptiveStep)(x, u, p, t, args...; Ts=as.integ.Ts, kwargs...)
+function (as::AdaptiveStep)(x, u, p, t, args...; Ts=as.integ.Ts, return_retcode::Val=Val(false), kwargs...)
+    return_retcode isa Val{false} ||
+        throw(ArgumentError("AdaptiveStep does not support `return_retcode = Val(true)`, use `SuperSampler` instead"))
     if Ts > as.largest_Ts
         supersample = ceil(Int, Ts / as.largest_Ts)
         if hasproperty(as.integ, :supersample)
@@ -746,9 +746,7 @@ This integrator supports differential-algebraic equations (DAE), the dynamics is
 
 The returned function has the signature `f_discrete : (x,u,p,t)->x(t+Tₛ)`.
 
-Each call solves a nonlinear problem. If the solve is unsuccessful, a warning is emitted and the last iterate is returned. Calling the integrator with the keyword argument `return_retcode = Val(true)` returns the tuple `(x(t+Tₛ), retcode)` instead, where `retcode` is the `SciMLBase.ReturnCode` of the nonlinear solve, and no warning is emitted. The return type is determined by the type of `return_retcode`, which keeps the call type stable.
-
-Each call solves a nonlinear problem. If the solve is unsuccessful, a warning is emitted and the last iterate is returned. Calling the integrator with the keyword argument `return_retcode = Val(true)` returns the tuple `(x(t+Tₛ), retcode)` instead, where `retcode` is the `SciMLBase.ReturnCode` of the nonlinear solve, and no warning is emitted. The return type is determined by the type of `return_retcode`, which keeps the call type stable.
+Each call solves a nonlinear problem. If the solve returns an unsuccessful return code, a warning is emitted and the last iterate is returned. Calling the integrator with the keyword argument `return_retcode = Val(true)` returns the tuple `(x(t+Tₛ), retcode)` instead, where `retcode` is the return code of the nonlinear solve, and no warning is emitted. The return type depends on the type of `return_retcode`; with the default solver, the call is type stable for both values. Exceptions thrown by the solver, e.g., a `SingularException` for a singular Jacobian, are not converted to return codes.
 
 This integrator also supports a fully implicit form of the dynamics
 ```math
@@ -867,7 +865,9 @@ function (integ::SimpleColloc)(x0::T, u, p, t, args...; Ts = nothing, abstol=int
     end
     problem = SciMLBase.remake(integ.nlproblem, u0=u0,p=(integ, x0, u, p, t, args...))
     solution = solve(problem, integ.solver; abstol, kwargs...)
-    _warn_failure(return_retcode, solution.retcode)
+    if return_retcode isa Val{false} && !SciMLBase.successful_retcode(solution)
+        @warn "Nonlinear solve failed to converge" solution.retcode
+    end
     x::T = @views T(solution.u[end-nx-na+1:end])
     _step_result(return_retcode, x, solution.retcode)
 end
@@ -898,7 +898,7 @@ function initialize(integ, x0, u, p, t=0.0, args...; solver = integ.solver, abst
     problem = NonlinearProblem(res, x0[alginds], p)
     solution = solve(problem, solver; abstol)
     x0[alginds] .= solution.u
-    _step_result(return_retcode, x0, solution.retcode::SciMLBase.ReturnCode.T)
+    _initialize_result(return_retcode, x0, solution.retcode)
 end
 
 
@@ -931,9 +931,7 @@ This integrator supports differential-algebraic equations (DAE), the dynamics is
 
 The returned function has the signature `f_discrete : (x,u,p,t)->x(t+Tₛ)`.
 
-Each call solves a nonlinear problem. If the solve is unsuccessful, a warning is emitted and the last iterate is returned. Calling the integrator with the keyword argument `return_retcode = Val(true)` returns the tuple `(x(t+Tₛ), retcode)` instead, where `retcode` is the `SciMLBase.ReturnCode` of the nonlinear solve, and no warning is emitted. The return type is determined by the type of `return_retcode`, which keeps the call type stable.
-
-Each call solves a nonlinear problem. If the solve is unsuccessful, a warning is emitted and the last iterate is returned. Calling the integrator with the keyword argument `return_retcode = Val(true)` returns the tuple `(x(t+Tₛ), retcode)` instead, where `retcode` is the `SciMLBase.ReturnCode` of the nonlinear solve, and no warning is emitted. The return type is determined by the type of `return_retcode`, which keeps the call type stable.
+Each call solves a nonlinear problem. If the solve returns an unsuccessful return code, a warning is emitted and the last iterate is returned. Calling the integrator with the keyword argument `return_retcode = Val(true)` returns the tuple `(x(t+Tₛ), retcode)` instead, where `retcode` is the return code of the nonlinear solve, and no warning is emitted. The return type depends on the type of `return_retcode`; with the default solver, the call is type stable for both values. Exceptions thrown by the solver, e.g., a `SingularException` for a singular Jacobian, are not converted to return codes.
 
 # Arguments:
 - `dyn`: Dynamics function (continuous time)
@@ -1026,7 +1024,9 @@ end
 function (integ::Trapezoidal)(x0::T, u, p, t, args...; Ts = integ.Ts, abstol=integ.abstol, return_retcode::Val=Val(false)) where T
     problem = SciMLBase.remake(integ.nlproblem, u0=x0, p=(integ, x0, u, p, t, Ts, args...))
     solution = solve(problem, integ.solver; abstol)
-    _warn_failure(return_retcode, solution.retcode)
+    if return_retcode isa Val{false} && !SciMLBase.successful_retcode(solution)
+        @warn "Nonlinear solve failed to converge" solution.retcode maxlog=10
+    end
     x::T = T(solution.u)
     _step_result(return_retcode, x, solution.retcode)
 end
@@ -1060,7 +1060,7 @@ This integrator supports differential-algebraic equations (DAE), the dynamics is
 
 The returned function has the signature `f_discrete : (x,u,p,t)->x(t+Tₛ)`.
 
-Each call solves a nonlinear problem. If the solve is unsuccessful, a warning is emitted and the last iterate is returned. Calling the integrator with the keyword argument `return_retcode = Val(true)` returns the tuple `(x(t+Tₛ), retcode)` instead, where `retcode` is the `SciMLBase.ReturnCode` of the nonlinear solve, and no warning is emitted. The return type is determined by the type of `return_retcode`, which keeps the call type stable.
+Each call solves a nonlinear problem. If the solve returns an unsuccessful return code, a warning is emitted and the last iterate is returned. Calling the integrator with the keyword argument `return_retcode = Val(true)` returns the tuple `(x(t+Tₛ), retcode)` instead, where `retcode` is the return code of the nonlinear solve, and no warning is emitted. The return type depends on the type of `return_retcode`; with the default solver, the call is type stable for both values. Exceptions thrown by the solver, e.g., a `SingularException` for a singular Jacobian, are not converted to return codes.
 
 This integrator also supports a fully implicit form of the dynamics
 ```math
@@ -1180,7 +1180,9 @@ end
 function (integ::BackwardEuler)(x0::T, u, p, t, args...; Ts = integ.Ts, abstol=integ.abstol, return_retcode::Val=Val(false)) where T
     problem = SciMLBase.remake(integ.nlproblem, u0=x0, p=(integ, x0, u, p, t, Ts, args...))
     solution = solve(problem, integ.solver; abstol)
-    _warn_failure(return_retcode, solution.retcode)
+    if return_retcode isa Val{false} && !SciMLBase.successful_retcode(solution)
+        @warn "Nonlinear solve failed to converge" solution.retcode maxlog=10
+    end
     x::T = T(solution.u)
     _step_result(return_retcode, x, solution.retcode)
 end
