@@ -7,6 +7,15 @@ export SimpleColloc, AdaptiveStep, SuperSampler
 
 abstract type AbstractIntegrator <: Function end
 
+# The integrators that solve a nonlinear problem return the state, or, with
+# `return_retcode = Val(true)`, the state and the return code of the nonlinear solve.
+_step_result(::Val{false}, x, retcode) = x
+_step_result(::Val{true}, x, retcode) = (x, retcode)
+
+# The return code of a problem constructed in `initialize` is not inferred.
+_initialize_result(::Val{false}, x, retcode) = x
+_initialize_result(::Val{true}, x, retcode) = (x, retcode::SciMLBase.ReturnCode.T)
+
 
 """
     A,B = linearize(f, x0, u0, p, t)
@@ -55,6 +64,7 @@ x_next = adaptive_integrator(x, u, p, t; Ts=0.3)  # Uses supersample=6 internall
 - For explicit integrators (`Rk4`, `Rk3`, `ForwardEuler`, `Heun`), uses built-in supersample mechanism
 - For implicit integrators (`SimpleColloc`, `Trapezoidal`), performs manual step subdivision
 - When `Ts ≤ largest_Ts`, calls the integrator directly without subdivision
+- The keyword argument `return_retcode = Val(true)` is not supported, see [`SuperSampler`](@ref) for the return code of the steps of an implicit integrator
 
 # Examples
 ```julia
@@ -88,7 +98,9 @@ end
 
 AdaptiveStep(integ) = AdaptiveStep(integ, integ.Ts/(hasproperty(integ, :supersample) ? integ.supersample : 1.0))
 
-function (as::AdaptiveStep)(x, u, p, t, args...; Ts=as.integ.Ts, kwargs...)
+function (as::AdaptiveStep)(x, u, p, t, args...; Ts=as.integ.Ts, return_retcode::Val=Val(false), kwargs...)
+    return_retcode isa Val{false} ||
+        throw(ArgumentError("AdaptiveStep does not support `return_retcode = Val(true)`, use `SuperSampler` instead"))
     if Ts > as.largest_Ts
         supersample = ceil(Int, Ts / as.largest_Ts)
         if hasproperty(as.integ, :supersample)
@@ -141,6 +153,7 @@ x_next = supersampled(x, u, p, t)  # Equivalent to 5 steps of 0.02s
 - Each internal step uses time `Ts / supersample`
 - Time `t` is advanced appropriately for each internal step
 - All args and kwargs are forwarded to the wrapped integrator
+- With `return_retcode = Val(true)`, the wrapped integrator is called with the same keyword argument, and the tuple `(x, retcode)` is returned. The stepping stops after the first internal step whose nonlinear solve is unsuccessful; `x` and `retcode` are those of that step.
 - Type-stable when used with StaticArrays
 
 # Comparison with AdaptiveStep
@@ -182,13 +195,29 @@ struct SuperSampler{I,S} <: AbstractIntegrator
 end
 
 
-function (ss::SuperSampler)(x, u, p, t, args...; Ts=ss.integ.Ts, kwargs...)
+function (ss::SuperSampler)(x, u, p, t, args...; Ts=ss.integ.Ts, return_retcode::Val=Val(false), kwargs...)
+    _supersample(return_retcode, ss, x, u, p, t, args...; Ts, kwargs...)
+end
+
+function _supersample(::Val{false}, ss::SuperSampler, x, u, p, t, args...; Ts, kwargs...)
     Ts_step = Ts / ss.supersample
     for i in 1:ss.supersample
         x = ss.integ(x, u, p, t, args...; Ts=Ts_step, kwargs...)
         t += Ts_step
     end
     return x
+end
+
+# Returns after the first internal step whose nonlinear solve is unsuccessful.
+function _supersample(::Val{true}, ss::SuperSampler, x, u, p, t, args...; Ts, kwargs...)
+    Ts_step = Ts / ss.supersample
+    x, retcode = ss.integ(x, u, p, t, args...; Ts=Ts_step, return_retcode=Val(true), kwargs...)
+    for i in 2:ss.supersample
+        SciMLBase.successful_retcode(retcode) || break
+        t += Ts_step
+        x, retcode = ss.integ(x, u, p, t, args...; Ts=Ts_step, return_retcode=Val(true), kwargs...)
+    end
+    return x, retcode
 end
 
 ## SwitchingIntegrator =========================================================
@@ -715,7 +744,9 @@ This integrator supports differential-algebraic equations (DAE), the dynamics is
 - `nx,na` provided: `(xz,u,p,t)->[ẋ; res]` where `xz` is a vector `[x; z]` contaning the differential state `x` and the algebraic variables `z` in this order. `res` is the algebraic residuals, and `u` is the control input. The algebraic residuals are thus assumed to be the last `na` elements of of the arrays returned by the dynamics (the convention used by ModelingToolkit).
 - `x_inds, a_inds` provided: `(xz,u,p,t)->xzd` where `xzd[x_inds] = ẋ` and `xzd[a_inds] = res`.
 
-The returned function has the signature `f_discrete : (x,u,p,t)->x(t+Tₛ)`. 
+The returned function has the signature `f_discrete : (x,u,p,t)->x(t+Tₛ)`.
+
+Each call solves a nonlinear problem. If the solve returns an unsuccessful return code, a warning is emitted and the last iterate is returned. Calling the integrator with the keyword argument `return_retcode = Val(true)` returns the tuple `(x(t+Tₛ), retcode)` instead, where `retcode` is the return code of the nonlinear solve, and no warning is emitted. The return type depends on the type of `return_retcode`; with the default solver, the call is type stable for both values. Exceptions thrown by the solver, e.g., a `SingularException` for a singular Jacobian, are not converted to return codes.
 
 This integrator also supports a fully implicit form of the dynamics
 ```math
@@ -822,7 +853,7 @@ function coldyn(xv::AbstractArray{T}, (integ, x0, u, p, t, args...)) where T
     end
 end
 
-function (integ::SimpleColloc)(x0::T, u, p, t, args...; Ts = nothing, abstol=integ.abstol, kwargs...)::T where T
+function (integ::SimpleColloc)(x0::T, u, p, t, args...; Ts = nothing, abstol=integ.abstol, return_retcode::Val=Val(false), kwargs...) where T
     Ts === nothing || error("Changing Ts is not supported by SimpleColloc integrator.")
     nx, na = length(integ.x_inds), length(integ.a_inds)
     n_c = length(integ.τ)
@@ -834,30 +865,31 @@ function (integ::SimpleColloc)(x0::T, u, p, t, args...; Ts = nothing, abstol=int
     end
     problem = SciMLBase.remake(integ.nlproblem, u0=u0,p=(integ, x0, u, p, t, args...))
     solution = solve(problem, integ.solver; abstol, kwargs...)
-    if !SciMLBase.successful_retcode(solution)
-        @warn "Nonlinear solve failed to converge" solution.retcode# maxlog=10
+    if return_retcode isa Val{false} && !SciMLBase.successful_retcode(solution)
+        @warn "Nonlinear solve failed to converge" solution.retcode
     end
-    @views T(solution.u[end-nx-na+1:end])
+    x::T = @views T(solution.u[end-nx-na+1:end])
+    _step_result(return_retcode, x, solution.retcode)
 end
 
 
 """
-    initialize(integ, x0, u, p, t = 0.0; solver=integ.solver, abstol=integ.abstol)
+    initialize(integ, x0, u, p, t = 0.0; solver=integ.solver, abstol=integ.abstol, return_retcode=Val(false))
 
 Given the differential state variables in `x0`, initialize the algebraic variables by solving the nonlinear problem `f(x,u,p,t) = 0` using the provided solver.
+
+With `return_retcode = Val(true)`, the tuple `(x0, retcode)` is returned, where `retcode` is the `SciMLBase.ReturnCode` of the nonlinear solve. If the algebraic equations already hold at `x0` to within `abstol`, no problem is solved and `retcode` is `ReturnCode.Success`.
 
 # Arguments:
 - `integ`: An intergrator like [`SeeToDee.SimpleColloc`](@ref)
 - `x0`: Initial state descriptor (differential and algebraic variables, where the algebraic variables comes last)
 """
-function initialize(integ, x0, u, p, t=0.0, args...; solver = integ.solver, abstol = integ.abstol)
-    (; dyn, nx, nu) = integ
-    # u = zeros(nu)
+function initialize(integ, x0, u, p, t=0.0, args...; solver = integ.solver, abstol = integ.abstol, return_retcode::Val = Val(false))
+    (; dyn) = integ
     x0 = copy(x0)
-    diffinds = integ.x_inds
     alginds = integ.a_inds
     res0 = dyn(x0, u, p, t, args...)
-    norm(res0[alginds]) < abstol && return x0
+    norm(res0[alginds]) < abstol && return _step_result(return_retcode, x0, SciMLBase.ReturnCode.Success)
     res = function (z, _)
         x0T = eltype(z).(x0)
         x0T[alginds] .= z
@@ -866,7 +898,7 @@ function initialize(integ, x0, u, p, t=0.0, args...; solver = integ.solver, abst
     problem = NonlinearProblem(res, x0[alginds], p)
     solution = solve(problem, solver; abstol)
     x0[alginds] .= solution.u
-    x0
+    _initialize_result(return_retcode, x0, solution.retcode)
 end
 
 
@@ -897,7 +929,9 @@ This integrator supports differential-algebraic equations (DAE), the dynamics is
 - `nx,na` provided: `(xz,u,p,t)->[ẋ; res]` where `xz` is a vector `[x; z]` contaning the differential state `x` and the algebraic variables `z` in this order. `res` is the algebraic residuals, and `u` is the control input. The algebraic residuals are thus assumed to be the last `na` elements of of the arrays returned by the dynamics (the convention used by ModelingToolkit).
 - `x_inds, a_inds` provided: `(xz,u,p,t)->xzd` where `xzd[x_inds] = ẋ` and `xzd[a_inds] = res`.
 
-The returned function has the signature `f_discrete : (x,u,p,t)->x(t+Tₛ)`. 
+The returned function has the signature `f_discrete : (x,u,p,t)->x(t+Tₛ)`.
+
+Each call solves a nonlinear problem. If the solve returns an unsuccessful return code, a warning is emitted and the last iterate is returned. Calling the integrator with the keyword argument `return_retcode = Val(true)` returns the tuple `(x(t+Tₛ), retcode)` instead, where `retcode` is the return code of the nonlinear solve, and no warning is emitted. The return type depends on the type of `return_retcode`; with the default solver, the call is type stable for both values. Exceptions thrown by the solver, e.g., a `SingularException` for a singular Jacobian, are not converted to return codes.
 
 # Arguments:
 - `dyn`: Dynamics function (continuous time)
@@ -987,19 +1021,14 @@ function coldyn_trapz_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...)
     end
 end
 
-function (integ::Trapezoidal)(x0::T, u, p, t, args...; Ts = integ.Ts, abstol=integ.abstol)::T where T
+function (integ::Trapezoidal)(x0::T, u, p, t, args...; Ts = integ.Ts, abstol=integ.abstol, return_retcode::Val=Val(false)) where T
     problem = SciMLBase.remake(integ.nlproblem, u0=x0, p=(integ, x0, u, p, t, Ts, args...))
-    # integ.nlproblem = problem
-    # problem.u0 .= x0
-    # problem.p[2] .= x0
-    # problem.p[3] .= u
-    # problem.p[6] .= d
-
     solution = solve(problem, integ.solver; abstol)
-    if !SciMLBase.successful_retcode(solution)
+    if return_retcode isa Val{false} && !SciMLBase.successful_retcode(solution)
         @warn "Nonlinear solve failed to converge" solution.retcode maxlog=10
     end
-    T(solution.u)
+    x::T = T(solution.u)
+    _step_result(return_retcode, x, solution.retcode)
 end
 
 # ===============================================================================
@@ -1030,6 +1059,8 @@ This integrator supports differential-algebraic equations (DAE), the dynamics is
 - `x_inds, a_inds` provided: `(xz,u,p,t)->xzd` where `xzd[x_inds] = ẋ` and `xzd[a_inds] = res`.
 
 The returned function has the signature `f_discrete : (x,u,p,t)->x(t+Tₛ)`.
+
+Each call solves a nonlinear problem. If the solve returns an unsuccessful return code, a warning is emitted and the last iterate is returned. Calling the integrator with the keyword argument `return_retcode = Val(true)` returns the tuple `(x(t+Tₛ), retcode)` instead, where `retcode` is the return code of the nonlinear solve, and no warning is emitted. The return type depends on the type of `return_retcode`; with the default solver, the call is type stable for both values. Exceptions thrown by the solver, e.g., a `SingularException` for a singular Jacobian, are not converted to return codes.
 
 This integrator also supports a fully implicit form of the dynamics
 ```math
@@ -1146,13 +1177,14 @@ function coldyn_backeuler_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args
     end
 end
 
-function (integ::BackwardEuler)(x0::T, u, p, t, args...; Ts = integ.Ts, abstol=integ.abstol)::T where T
+function (integ::BackwardEuler)(x0::T, u, p, t, args...; Ts = integ.Ts, abstol=integ.abstol, return_retcode::Val=Val(false)) where T
     problem = SciMLBase.remake(integ.nlproblem, u0=x0, p=(integ, x0, u, p, t, Ts, args...))
     solution = solve(problem, integ.solver; abstol)
-    if !SciMLBase.successful_retcode(solution)
+    if return_retcode isa Val{false} && !SciMLBase.successful_retcode(solution)
         @warn "Nonlinear solve failed to converge" solution.retcode maxlog=10
     end
-    T(solution.u)
+    x::T = T(solution.u)
+    _step_result(return_retcode, x, solution.retcode)
 end
 
 # ===============================================================================

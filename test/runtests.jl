@@ -275,6 +275,11 @@ end
         include("test_time.jl")
     end
 
+    @testset "return code" begin
+        @info "Testing return code"
+        include("test_retcode.jl")
+    end
+
     @testset "linearization" begin
         @info "Testing linearization"
         include("test_linearization.jl")
