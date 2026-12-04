@@ -911,7 +911,7 @@ This integrator also supports a fully implicit form of the dynamics
 ```math
 0 = F(ẋ, x, u, p, t)
 ```
-When using this interface, the dynamics is called using an additional input `ẋ` as the first argument, and the return value is expected to be the residual of the entire state descriptor. To use the implicit form, pass `residual = true`. With ``x_0 = x(t)``, ``x_1 = x(t+T_s)`` and ``ẋ = (x_1 - x_0)/T_s``, the rows `x_inds` of the residual solved for are ``\\tfrac{1}{2}\\big(F(ẋ, x_0, u, p, t) + F(ẋ, x_1, u, p, t+T_s)\\big)`` and the rows `a_inds` are ``F(ẋ, x_1, u, p, t+T_s)``. The algebraic residuals are thus assumed to be located in the rows `a_inds` (the last `na` elements when `nx, na` are provided). For dynamics of the form ``M ẋ = f(x, u, p, t)`` with a constant matrix ``M``, this coincides with the trapezoidal rule ``M (x_1 - x_0) = \\tfrac{T_s}{2}\\big(f(x_0, u, p, t) + f(x_1, u, p, t+T_s)\\big)``. If ``M`` depends on ``x``, the method is second-order accurate but not identical to the trapezoidal rule applied to ``ẋ = M^{-1} f``.
+When using this interface, the dynamics is called using an additional input `ẋ` as the first argument, and the return value is expected to be the residual of the entire state descriptor. To use the implicit form, pass `residual = true`. With ``x_0 = x(t)``, ``x_1 = x(t+T_s)`` and ``ẋ = (x_1 - x_0)/T_s``, the rows `x_inds` of the residual solved for are ``\\tfrac{1}{2}\\big(F(ẋ, x_0, u, p, t) + F(ẋ, x_1, u, p, t+T_s)\\big)`` and the rows `a_inds` are ``F(ẋ, x_1, u, p, t+T_s)``. The algebraic residuals are thus assumed to be located in the rows `a_inds` (the last `na` elements when `nx, na` are provided). For dynamics of the form ``M ẋ = f(x, u, p, t)`` with a constant matrix ``M``, this coincides with the trapezoidal rule ``M (x_1 - x_0) = \\tfrac{T_s}{2}\\big(f(x_0, u, p, t) + f(x_1, u, p, t+T_s)\\big)``. If a nonsingular ``M`` depends on ``x``, the method is second-order accurate but not identical to the trapezoidal rule applied to ``ẋ = M^{-1} f``. For DAEs of higher index, the algebraic variables may be computed with lower accuracy.
 
 # Arguments:
 - `dyn`: Dynamics function (continuous time)
@@ -949,6 +949,9 @@ function Trapezoidal(dyn, Ts::T0, x_inds::AbstractVector{Int}, a_inds, nu::Int; 
     Trapezoidal(dyn, Ts, nx, x_inds, a_inds, nu, abstol, problem, solver, residual, scale_x)
 end
 
+# Converts x0 to the element type of ẋ, e.g., dual numbers during the Jacobian evaluation of the nonlinear solver
+_promote_eltype(x0, ẋ) = eltype(x0) === eltype(ẋ) ? x0 : eltype(ẋ).(x0)
+
 function coldyn_trapz(res, x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...)) where T
     (; dyn, x_inds, a_inds, residual) = integ
 
@@ -957,12 +960,16 @@ function coldyn_trapz(res, x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...
     if residual
         # Fully implicit form, see the docstring of Trapezoidal
         ẋ = (x1 .- x0) ./ Ts
-        r0 = dyn(ẋ, x0, u, p, t,    args...)
-        r1 = dyn(ẋ, x1, u, p, t+Ts, args...)
+        r0 = dyn(ẋ, _promote_eltype(x0, ẋ), u, p, t, args...)
+        # The rows of r0 are stored before the second evaluation, since dyn may return the same array in both calls
         if isempty(a_inds)
-            res .= (r0 .+ r1) ./ 2
+            res .= r0 ./ 2
+            r1 = dyn(ẋ, x1, u, p, t+Ts, args...)
+            res .+= r1 ./ 2
         else
-            @views res[x_inds] .= (r0[x_inds] .+ r1[x_inds]) ./ 2
+            @views res[x_inds] .= r0[x_inds] ./ 2
+            r1 = dyn(ẋ, x1, u, p, t+Ts, args...)
+            @views res[x_inds] .+= r1[x_inds] ./ 2
             @views res[a_inds] .= r1[a_inds]
         end
     else
@@ -987,12 +994,13 @@ function coldyn_trapz_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...)
     if residual
         # Fully implicit form, see the docstring of Trapezoidal
         ẋ = (x .- x0) ./ Ts
-        r0 = dyn(ẋ, x0, u, p, t,    args...)
-        r1 = dyn(ẋ, x,  u, p, t+Ts, args...)
+        r0 = dyn(ẋ, _promote_eltype(x0, ẋ), u, p, t, args...)
+        r0h = r0 ./ 2 # A new array, since dyn may return the same array in both calls
+        r1 = dyn(ẋ, x, u, p, t+Ts, args...)
         if isempty(a_inds)
-            res = (r0 .+ r1) ./ 2
+            res = r0h .+ r1 ./ 2
         else
-            res = [(r0[x_inds] .+ r1[x_inds]) ./ 2
+            res = [r0h[x_inds] .+ r1[x_inds] ./ 2
             r1[a_inds]]
         end
     else

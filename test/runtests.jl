@@ -242,7 +242,7 @@ end
         trapz_p = SeeToDee.Trapezoidal(cartesian_pendulum, Ts_p, 4, 1, 0; abstol=1e-12)
         trapz_p_res = SeeToDee.Trapezoidal(cartesian_pendulum, Ts_p, 4, 1, 0; abstol=1e-12, residual=true)
         θ0 = π/3
-        xp = [sin(θ0), -cos(θ0), 0, 0, cos(θ0)]
+        xp = [sin(θ0), -cos(θ0), 0, 0, -cos(θ0)] # Consistent initial condition, τ = u² + v² + y
         xp_res = copy(xp)
         for i = 1:50
             xp = trapz_p(xp, 0, 0, (i-1)*Ts_p)
@@ -250,6 +250,34 @@ end
         end
         @test xp_res ≈ xp rtol=1e-8
         @test xp[1]^2 + xp[2]^2 ≈ 1 atol=1e-8
+
+        # Time-varying index-1 DAE ẋ₁ = -x₁ + x₂ + t, 0 = x₂ + 2x₁ - t, started from an inconsistent
+        # algebraic variable. The differential rows are averaged over both end points and the
+        # algebraic row is imposed at t + h, which yields a linear equation for x₁(t + h).
+        daet_res(dx, x, u, p, t) = SA[-x[1] + x[2] + t - dx[1], x[2] + 2x[1] - t]
+        t0 = 0.5
+        x10, x20 = 1.0, 0.7
+        x1_expected = (2x10/h + (-x10 + x20 + t0) + 2(t0 + h)) / (2/h + 3)
+        for inplace in (true, false)
+            integ = SeeToDee.Trapezoidal(daet_res, h, 1, 1, 0; abstol=1e-12, residual=true, inplace)
+            xr = integ(SA[x10, x20], SA[0.0], 0, t0)
+            @test xr[1] ≈ x1_expected rtol=1e-10
+            @test xr[2] ≈ t0 + h - 2xr[1] rtol=1e-10
+        end
+
+        # Residual functions that return the same array in every call, or that allocate the
+        # residual with the element type of x
+        shared = Dict{DataType, Any}()
+        function decay_shared(dx, x, u, p, t)
+            r = get!(() -> zeros(eltype(dx), 1), shared, eltype(dx))
+            r .= -x .- dx
+            r
+        end
+        decay_similar(dx, x, u, p, t) = (r = similar(x); r .= -x .- dx; r)
+        for f in (decay_shared, decay_similar), inplace in (true, false)
+            integ = SeeToDee.Trapezoidal(f, h, 1, 0, 0; abstol=1e-12, residual=true, inplace)
+            @test integ([1.0], [0.0], 0, 0.0)[1] ≈ (1 - h/2) / (1 + h/2) rtol=1e-10
+        end
     end
 
     # using BenchmarkTools
