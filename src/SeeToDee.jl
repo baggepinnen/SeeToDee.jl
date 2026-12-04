@@ -949,11 +949,26 @@ function Trapezoidal(dyn, Ts::T0, x_inds::AbstractVector{Int}, a_inds, nu::Int; 
     Trapezoidal(dyn, Ts, nx, x_inds, a_inds, nu, abstol, problem, solver, residual, scale_x)
 end
 
-# Bool mask of the algebraic entries of the state descriptor `x`, of the same array type as `x`
-# for static arrays, used to assemble residuals in the order of the state descriptor without
-# mutation.
-_alg_mask(x::StaticVector{N}, a_inds) where N = SVector{N, Bool}(ntuple(i -> i in a_inds, Val(N)))
-_alg_mask(x::AbstractVector, a_inds) = [i in a_inds for i in eachindex(x)]
+# Residual of the out-of-place integrators in the order of the state descriptor: the rows
+# `a_inds` are taken from `ra` and the remaining rows from `rx`.
+function _assemble_residual(rx, ra, a_inds)
+    isempty(a_inds) && return rx
+    _assemble_residual(_mutability(rx), rx, ra, a_inds)
+end
+function _assemble_residual(::Val{true}, rx, ra, a_inds)
+    res = similar(rx, promote_type(eltype(rx), eltype(ra)))
+    copyto!(res, rx)
+    @views res[a_inds] .= ra[a_inds]
+    res
+end
+function _assemble_residual(::Val{false}, rx, ra, a_inds)
+    T = promote_type(eltype(rx), eltype(ra))
+    [i in a_inds ? T(ra[i]) : T(rx[i]) for i in eachindex(rx)]
+end
+function _assemble_residual(::Val{false}, rx::StaticVector{N}, ra, a_inds) where N
+    T = promote_type(eltype(rx), eltype(ra))
+    SVector{N, T}(ntuple(i -> i in a_inds ? T(ra[i]) : T(rx[i]), Val(N)))
+end
 
 # Converts x0 to the element type of ẋ, e.g., dual numbers during the Jacobian evaluation of the nonlinear solver
 _promote_eltype(x0, ẋ) = eltype(x0) === eltype(ẋ) ? x0 : eltype(ẋ).(x0)
@@ -1003,11 +1018,11 @@ function coldyn_trapz_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...)
         r0 = dyn(ẋ, _promote_eltype(x0, ẋ), u, p, t, args...)
         r0h = r0 ./ 2 # A new array, since dyn may return the same array in both calls
         r1 = dyn(ẋ, x, u, p, t+Ts, args...)
-        res = ifelse.(_alg_mask(x, a_inds), r1, r0h .+ r1 ./ 2)
+        res = _assemble_residual(r0h .+ r1 ./ 2, r1, a_inds)
     else
         f0 = dyn(x0, u, p, t,    args...)
         f1 = dyn(x,  u, p, t+Ts, args...)
-        res = ifelse.(_alg_mask(x, a_inds), f1, x0 .- x .+ (Ts/2) .* (f0 .+ f1))
+        res = _assemble_residual(x0 .- x .+ (Ts/2) .* (f0 .+ f1), f1, a_inds)
     end
     if integ.scale_x !== nothing
         res = res ./ integ.scale_x
@@ -1164,7 +1179,7 @@ function coldyn_backeuler_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args
                 return x0 .- x .+ Ts .* f1
             end
         else
-            res = ifelse.(_alg_mask(x, a_inds), f1, x0 .- x .+ Ts .* f1)
+            res = _assemble_residual(x0 .- x .+ Ts .* f1, f1, a_inds)
             if integ.scale_x !== nothing
                 res = res ./ integ.scale_x
             end

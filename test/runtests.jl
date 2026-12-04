@@ -361,6 +361,15 @@ end
             @test s_oop[2] ≈ Ts rtol = 1e-10
             @test s_oop ≈ ip(s0, 0, 0, 0.0) rtol = 1e-10
         end
+        # Single-precision state descriptor with a double-precision step
+        for Integ in (SeeToDee.Trapezoidal, SeeToDee.BackwardEuler)
+            oop = Integ((x, u, p, t) -> x, 0.25, 1:1, 2:2, 0; abstol = 1e-6, inplace = false)
+            ip  = Integ((x, u, p, t) -> x, 0.25, 1:1, 2:2, 0; abstol = 1e-6, inplace = true)
+            @test oop(Float32[1, 0], 0, 0, 0.0) ≈ ip(Float32[1, 0], 0, 0, 0.0)
+        end
+        # Matrix-valued ODE state without algebraic variables
+        X = reshape([1.0, 2.0, 3.0, 4.0], 2, 2)
+        @test SeeToDee.Trapezoidal((x, u, p, t) -> x, 0.5, 4, 0, 0; inplace = false)(X, 0, 0, 0.0) ≈ 5X / 3
     end
 
     @testset "batch" begin
