@@ -264,6 +264,25 @@ end
         # @btime $disc_etdrk4($x0, $u0, 0, 0.0) # 57.383 ns (0 allocations: 0 bytes)
     end
 
+    @testset "SimpleColloc with algebraic variables not last" begin
+        @info "Testing SimpleColloc with algebraic variables not last"
+        # The same semi-explicit DAE with the state descriptor ordered as [x; z] and as [z; x]
+        dae_xz(xz, u, p, t) = SA[-xz[2] + u[1], xz[2]^3 + xz[2] - xz[1]]
+        dae_zx(zx, u, p, t) = SA[zx[1]^3 + zx[1] - zx[2], -zx[1] + u[1]]
+        Ts = 0.1
+        u = SA[0.5]
+        integ_xz = SeeToDee.SimpleColloc(dae_xz, Ts, [1], [2], 1; n = 3, abstol = 1e-12)
+        integ_zx = SeeToDee.SimpleColloc(dae_zx, Ts, [2], [1], 1; n = 3, abstol = 1e-12)
+        xz = SA[2.0, 1.0] # The algebraic equation holds: 1^3 + 1 = 2
+        for _ in 1:5
+            xz_next = integ_xz(xz, u, 0, 0.0)
+            zx_next = integ_zx(SA[xz[2], xz[1]], u, 0, 0.0)
+            @test zx_next ≈ SA[xz_next[2], xz_next[1]] rtol = 1e-10
+            @test xz_next[2]^3 + xz_next[2] ≈ xz_next[1] rtol = 1e-10
+            xz = xz_next
+        end
+    end
+
     @testset "batch" begin
         @info "Testing batch"
         include("test_batch.jl")
