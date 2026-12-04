@@ -949,6 +949,12 @@ function Trapezoidal(dyn, Ts::T0, x_inds::AbstractVector{Int}, a_inds, nu::Int; 
     Trapezoidal(dyn, Ts, nx, x_inds, a_inds, nu, abstol, problem, solver, residual, scale_x)
 end
 
+# Bool mask of the algebraic entries of the state descriptor `x`, of the same array type as `x`
+# for static arrays, used to assemble residuals in the order of the state descriptor without
+# mutation.
+_alg_mask(x::StaticVector{N}, a_inds) where N = SVector{N, Bool}(ntuple(i -> i in a_inds, Val(N)))
+_alg_mask(x::AbstractVector, a_inds) = [i in a_inds for i in eachindex(x)]
+
 # Converts x0 to the element type of ẋ, e.g., dual numbers during the Jacobian evaluation of the nonlinear solver
 _promote_eltype(x0, ẋ) = eltype(x0) === eltype(ẋ) ? x0 : eltype(ẋ).(x0)
 
@@ -997,21 +1003,11 @@ function coldyn_trapz_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...)
         r0 = dyn(ẋ, _promote_eltype(x0, ẋ), u, p, t, args...)
         r0h = r0 ./ 2 # A new array, since dyn may return the same array in both calls
         r1 = dyn(ẋ, x, u, p, t+Ts, args...)
-        if isempty(a_inds)
-            res = r0h .+ r1 ./ 2
-        else
-            res = [r0h[x_inds] .+ r1[x_inds] ./ 2
-            r1[a_inds]]
-        end
+        res = ifelse.(_alg_mask(x, a_inds), r1, r0h .+ r1 ./ 2)
     else
         f0 = dyn(x0, u, p, t,    args...)
         f1 = dyn(x,  u, p, t+Ts, args...)
-        if isempty(a_inds)
-            res = x0 .- x .+ (Ts/2) .* (f0 .+ f1)
-        else
-            res = [x0[x_inds] .- x[x_inds] .+ (Ts/2) .* (f0[x_inds] .+ f1[x_inds])
-            f1[a_inds]]
-        end
+        res = ifelse.(_alg_mask(x, a_inds), f1, x0 .- x .+ (Ts/2) .* (f0 .+ f1))
     end
     if integ.scale_x !== nothing
         res = res ./ integ.scale_x
@@ -1168,8 +1164,7 @@ function coldyn_backeuler_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args
                 return x0 .- x .+ Ts .* f1
             end
         else
-            res = [x0[x_inds] .- x[x_inds] .+ Ts .* f1[x_inds]
-            f1[a_inds]]
+            res = ifelse.(_alg_mask(x, a_inds), f1, x0 .- x .+ Ts .* f1)
             if integ.scale_x !== nothing
                 res = res ./ integ.scale_x
             end
