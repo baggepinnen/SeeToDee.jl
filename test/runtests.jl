@@ -442,12 +442,12 @@ end
         Ts_base = 0.1
         discrete_trapz = SeeToDee.Trapezoidal(cartpole, Ts_base, 4, 0, 1; abstol=1e-10)
         discrete_backeuler = SeeToDee.BackwardEuler(cartpole, Ts_base, 4, 0, 1; abstol=1e-10)
-        # discrete_colloc = SeeToDee.SimpleColloc(cartpole, Ts_base, 4, 0, 1; n=5, abstol=1e-10)
+        discrete_colloc = SeeToDee.SimpleColloc(cartpole, Ts_base, 4, 0, 1; n=5, abstol=1e-10)
 
         # Create supersampled versions
         supersampled_trapz = SeeToDee.SuperSampler(discrete_trapz, 5)
         supersampled_backeuler = SeeToDee.SuperSampler(discrete_backeuler, 5)
-        # supersampled_colloc = SeeToDee.SuperSampler(discrete_colloc, 5)
+        supersampled_colloc = SeeToDee.SuperSampler(discrete_colloc, 5)
 
         x = SA[1.0, 2.0, 3.0, 4.0]
         u = SA[1.0]
@@ -455,7 +455,7 @@ end
         # Test that SuperSampler is an AbstractIntegrator
         @test supersampled_trapz isa SeeToDee.AbstractIntegrator
         @test supersampled_backeuler isa SeeToDee.AbstractIntegrator
-        # @test supersampled_colloc isa SeeToDee.AbstractIntegrator
+        @test supersampled_colloc isa SeeToDee.AbstractIntegrator
 
         # Test constructor validation
         @test_throws ArgumentError SeeToDee.SuperSampler(discrete_trapz, 0)
@@ -469,7 +469,7 @@ end
         # Test type inference
         @inferred supersampled_trapz(x, u, 0, 0)
         @inferred supersampled_backeuler(x, u, 0, 0)
-        # @inferred supersampled_colloc(x, u, 0, 0)
+        @inferred supersampled_colloc(x, u, 0, 0)
 
         # Test that supersampling matches manual stepping
         x_manual = x
@@ -518,6 +518,39 @@ end
 
         # Supersampling should reduce error (though not guaranteed for all systems)
         @test err_super < err_single
+
+        # SimpleColloc with a step length that differs from the one used at construction
+        discrete_colloc_fine = SeeToDee.SimpleColloc(cartpole, Ts_base/5, 4, 0, 1; n=5, abstol=1e-10)
+        @test discrete_colloc(x, u, 0, 0; Ts=Ts_base) == discrete_colloc(x, u, 0, 0)
+        @test discrete_colloc(x, u, 0, 0; Ts=Ts_base/5) ≈ discrete_colloc_fine(x, u, 0, 0) rtol=1e-8
+        x_manual_colloc = x
+        for i in 1:5
+            x_manual_colloc = discrete_colloc_fine(x_manual_colloc, u, 0, (i-1)*Ts_base/5)
+        end
+        @test supersampled_colloc(x, u, 0, 0) ≈ x_manual_colloc rtol=1e-8
+        # Reference solution from SimpleColloc with fine steps
+        x_ref_colloc = x
+        discrete_colloc_ref = SeeToDee.SimpleColloc(cartpole, Ts_base/50, 4, 0, 1; n=5, abstol=1e-12)
+        for i in 1:50
+            x_ref_colloc = discrete_colloc_ref(x_ref_colloc, u, 0, 0)
+        end
+        @test supersampled_colloc(x, u, 0, 0) ≈ x_ref_colloc rtol=1e-6
+
+        # Time-varying dynamics ẋ = t verify that the collocation node times are rescaled.
+        # The collocation polynomial integrates ẋ = t exactly.
+        ramp(x, u, p, t) = SA[t]
+        colloc_ramp = SeeToDee.SimpleColloc(ramp, 1.0, 1, 0, 0; n=3, abstol=1e-12)
+        t0 = 0.3
+        for Ts_call in (1.0, 0.2, 2.5)
+            @test colloc_ramp(SA[0.0], SA[0.0], 0, t0; Ts=Ts_call)[1] ≈ ((t0 + Ts_call)^2 - t0^2) / 2 rtol=1e-10
+        end
+        @test SeeToDee.SuperSampler(colloc_ramp, 4)(SA[0.0], SA[0.0], 0, t0)[1] ≈ ((t0 + 1)^2 - t0^2) / 2 rtol=1e-10
+
+        # Fully implicit form
+        colloc_implicit = SeeToDee.SimpleColloc(cartpole_implicit, Ts_base, 4, 0, 1; n=5, abstol=1e-10, residual=true)
+        colloc_implicit_fine = SeeToDee.SimpleColloc(cartpole_implicit, Ts_base/5, 4, 0, 1; n=5, abstol=1e-10, residual=true)
+        @test colloc_implicit(x, u, 0, 0; Ts=Ts_base/5) ≈ colloc_implicit_fine(x, u, 0, 0) rtol=1e-8
+        @test SeeToDee.SuperSampler(colloc_implicit, 5)(x, u, 0, 0) ≈ x_manual_colloc rtol=1e-6
     end
 
 end

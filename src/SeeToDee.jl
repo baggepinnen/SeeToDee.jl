@@ -740,6 +740,8 @@ A Gauss-Radau collocation method is used to discretize the dynamics. The resulti
 - `solver`: Any compatible SciML Nonlinear solver to use for the root finding problem
 - `scale_x`: If provided, the state variables are scaled by this vector before being passed to the nonlinear solver. This can improve convergence for states with very different magnitudes. The scaling is applied as `res .= res ./ scale_x` before being passed to the solver.
 
+The step length may be changed at call time by passing the keyword argument `Ts`, i.e., `integ(x, u, p, t; Ts)`. The differentiation matrix and the collocation node times are then rescaled from the sample time used at construction; up to rounding errors, the result equals that of an integrator constructed with the new sample time.
+
 # Extended help
 - Super-sampling is not supported by this integrator, see [`SeeToDee.SuperSampler`](@ref).
 """
@@ -764,7 +766,7 @@ function SimpleColloc(dyn, Ts::T0, x_inds::AbstractVector{Int}, a_inds, nu::Int;
     SimpleColloc(dyn, float(Ts), nx, x_inds, a_inds, nu, T.(D), T.(τ*Ts), abstol, cache, problem, solver, residual, scale_x)
 end
 
-function coldyn(xv::AbstractArray{T}, (integ, x0, u, p, t, args...)) where T
+function coldyn(xv::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...)) where T
     (; dyn, x_inds, a_inds, D, τ, residual) = integ
     nx, na = length(x_inds), length(a_inds)
     cv, x_cache, ẋ, x = get_cache!(integ, xv)
@@ -788,12 +790,15 @@ function coldyn(xv::AbstractArray{T}, (integ, x0, u, p, t, args...)) where T
     x_cache .= x .- x0
     # ẋ = reshape(cv, nx+na, n_c) # This renames cv to ẋ
     simple_mul!(ẋ, x_cache, D') # Applying the diff operator computes ẋ
+    # D and τ are computed for the step length integ.Ts, the differentiation matrix scales as 1/Ts and the node times as Ts
+    Ts_ratio = Ts / integ.Ts
+    isone(Ts_ratio) || (ẋ ./= Ts_ratio)
     copyto!(cv, ẋ) # This renames ẋ back to cv
 
     allinds = 1:(nx+na)
     if residual
         @views for k in 1:n_c
-            res          = dyn(ẋ[:,k], x[:,k], u, p, t+τ[k], args...)
+            res          = dyn(ẋ[:,k], x[:,k], u, p, t+Ts_ratio*τ[k], args...)
             if integ.scale_x === nothing
                 cv[allinds] .= res
             else
@@ -803,7 +808,7 @@ function coldyn(xv::AbstractArray{T}, (integ, x0, u, p, t, args...)) where T
         end
     else
         @views for k in 1:n_c
-            temp_dyn      = dyn(x[:,k], u, p, t+τ[k], args...)
+            temp_dyn      = dyn(x[:,k], u, p, t+Ts_ratio*τ[k], args...)
             cv[inds_c]  .-= temp_dyn[inds_x]
             inds_c        = inds_c .+ (nx+na)
 
@@ -823,7 +828,7 @@ function coldyn(xv::AbstractArray{T}, (integ, x0, u, p, t, args...)) where T
 end
 
 function (integ::SimpleColloc)(x0::T, u, p, t, args...; Ts = nothing, abstol=integ.abstol, kwargs...)::T where T
-    Ts === nothing || error("Changing Ts is not supported by SimpleColloc integrator.")
+    Ts_step = Ts === nothing ? integ.Ts : float(Ts)
     nx, na = length(integ.x_inds), length(integ.a_inds)
     n_c = length(integ.τ)
     _, _, _, u00 = get_cache!(integ, x0)
@@ -832,7 +837,7 @@ function (integ::SimpleColloc)(x0::T, u, p, t, args...; Ts = nothing, abstol=int
     for i = 1:nx0, j = 1:n_c
         u0[i + (j-1)*nx0] = x0[i]
     end
-    problem = SciMLBase.remake(integ.nlproblem, u0=u0,p=(integ, x0, u, p, t, args...))
+    problem = SciMLBase.remake(integ.nlproblem, u0=u0,p=(integ, x0, u, p, t, Ts_step, args...))
     solution = solve(problem, integ.solver; abstol, kwargs...)
     if !SciMLBase.successful_retcode(solution)
         @warn "Nonlinear solve failed to converge" solution.retcode# maxlog=10
