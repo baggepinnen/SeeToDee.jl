@@ -30,7 +30,7 @@ end
 """
     AdaptiveStep(integrator)
 
-A wrapper that enables automatic step subdivision for taking arbitrary-length steps with any integrator.
+A wrapper that enables automatic step subdivision for taking arbitrary-length steps with any integrator that accepts the keyword argument `Ts` at call time.
 
 When the requested step size `Ts` is larger than the integrator's effective step size (`largest_Ts`), 
 `AdaptiveStep` automatically subdivides the step using the integrator's internal supersample mechanism 
@@ -38,7 +38,7 @@ When the requested step size `Ts` is larger than the integrator's effective step
 
 # Fields
 - `integ`: The wrapped integrator
-- `largest_Ts`: The largest step size the integrator can take in a single call (`Ts / supersample`)
+- `largest_Ts`: The largest internal step length (`Ts / supersample` of the wrapped integrator)
 
 # Usage
 ```julia
