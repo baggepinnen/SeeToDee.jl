@@ -828,7 +828,8 @@ function coldyn(xv::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...)) where T
 end
 
 function (integ::SimpleColloc)(x0::T, u, p, t, args...; Ts = nothing, abstol=integ.abstol, kwargs...)::T where T
-    Ts_step = Ts === nothing ? integ.Ts : float(Ts)
+    Ts_step = Ts === nothing ? integ.Ts : oftype(integ.Ts, Ts)
+    iszero(Ts_step) && throw(ArgumentError("Ts must be nonzero"))
     nx, na = length(integ.x_inds), length(integ.a_inds)
     n_c = length(integ.τ)
     _, _, _, u00 = get_cache!(integ, x0)

@@ -529,11 +529,8 @@ end
         end
         @test supersampled_colloc(x, u, 0, 0) ≈ x_manual_colloc rtol=1e-8
         # Reference solution from SimpleColloc with fine steps
-        x_ref_colloc = x
-        discrete_colloc_ref = SeeToDee.SimpleColloc(cartpole, Ts_base/50, 4, 0, 1; n=5, abstol=1e-12)
-        for i in 1:50
-            x_ref_colloc = discrete_colloc_ref(x_ref_colloc, u, 0, 0)
-        end
+        discrete_colloc_ref = SeeToDee.SimpleColloc(cartpole, Ts_base/50, 4, 0, 1; n=5, abstol=1e-10)
+        x_ref_colloc = @test_nowarn foldl((xi, _) -> discrete_colloc_ref(xi, u, 0, 0), 1:50; init=x)
         @test supersampled_colloc(x, u, 0, 0) ≈ x_ref_colloc rtol=1e-6
 
         # Time-varying dynamics ẋ = t verify that the collocation node times are rescaled.
@@ -551,6 +548,23 @@ end
         colloc_implicit_fine = SeeToDee.SimpleColloc(cartpole_implicit, Ts_base/5, 4, 0, 1; n=5, abstol=1e-10, residual=true)
         @test colloc_implicit(x, u, 0, 0; Ts=Ts_base/5) ≈ colloc_implicit_fine(x, u, 0, 0) rtol=1e-8
         @test SeeToDee.SuperSampler(colloc_implicit, 5)(x, u, 0, 0) ≈ x_manual_colloc rtol=1e-6
+
+        # Time-varying DAE in fully implicit form with Gauss-Lobatto nodes and scale_x:
+        # ẋ₁ = t, 0 = x₂ - x₁
+        ramp_dae_res(dx, x, u, p, t) = SA[t - dx[1], x[2] - x[1]]
+        colloc_ramp_dae = SeeToDee.SimpleColloc(ramp_dae_res, 1.0, 1, 1, 0; n=3, abstol=1e-12, residual=true, nodetype=gausslobatto, scale_x=[1.0, 10.0])
+        colloc_ramp_dae_fine = SeeToDee.SimpleColloc(ramp_dae_res, 0.2, 1, 1, 0; n=3, abstol=1e-12, residual=true, nodetype=gausslobatto, scale_x=[1.0, 10.0])
+        xr = colloc_ramp_dae(SA[0.0, 0.0], SA[0.0], 0, t0; Ts=0.2)
+        @test xr ≈ colloc_ramp_dae_fine(SA[0.0, 0.0], SA[0.0], 0, t0) rtol=1e-10
+        @test xr[1] ≈ ((t0 + 0.2)^2 - t0^2) / 2 rtol=1e-10
+        @test xr[2] ≈ xr[1] rtol=1e-10
+
+        # Ts equal in value to the construction step but of another type does not change the
+        # type of the time argument passed to the dynamics
+        ramp32(x, u, p, t::Float32) = SA[t]
+        colloc_ramp32 = SeeToDee.SimpleColloc(ramp32, 1f0, 1, 0, 0; n=3, abstol=1e-6)
+        @test colloc_ramp32(SA[0f0], SA[0f0], 0, 0f0; Ts=1) == colloc_ramp32(SA[0f0], SA[0f0], 0, 0f0)
+        @test_throws ArgumentError colloc_ramp(SA[0.0], SA[0.0], 0, t0; Ts=0)
     end
 
 end
