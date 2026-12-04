@@ -846,6 +846,8 @@ end
 
 Given the differential state variables in `x0`, initialize the algebraic variables by solving the nonlinear problem `f(x,u,p,t) = 0` using the provided solver.
 
+If the integrator uses the fully implicit form (`residual = true`), the algebraic residuals are the elements `a_inds` of `F(ẋ, x, u, p, t)` evaluated with `ẋ = 0`. The algebraic residuals are thus assumed not to depend on `ẋ`.
+
 # Arguments:
 - `integ`: An intergrator like [`SeeToDee.SimpleColloc`](@ref)
 - `x0`: Initial state descriptor (differential and algebraic variables, where the algebraic variables comes last)
@@ -856,12 +858,18 @@ function initialize(integ, x0, u, p, t=0.0, args...; solver = integ.solver, abst
     x0 = copy(x0)
     diffinds = integ.x_inds
     alginds = integ.a_inds
-    res0 = dyn(x0, u, p, t, args...)
+    residual = hasproperty(integ, :residual) && integ.residual
+    evaldyn = if residual
+        x -> dyn(zero(x), x, u, p, t, args...)
+    else
+        x -> dyn(x, u, p, t, args...)
+    end
+    res0 = evaldyn(x0)
     norm(res0[alginds]) < abstol && return x0
     res = function (z, _)
         x0T = eltype(z).(x0)
         x0T[alginds] .= z
-        dyn(x0T, u, p, t, args...)[alginds]
+        evaldyn(x0T)[alginds]
     end
     problem = NonlinearProblem(res, x0[alginds], p)
     solution = solve(problem, solver; abstol)
@@ -898,6 +906,12 @@ This integrator supports differential-algebraic equations (DAE), the dynamics is
 - `x_inds, a_inds` provided: `(xz,u,p,t)->xzd` where `xzd[x_inds] = ẋ` and `xzd[a_inds] = res`.
 
 The returned function has the signature `f_discrete : (x,u,p,t)->x(t+Tₛ)`. 
+
+This integrator also supports a fully implicit form of the dynamics
+```math
+0 = F(ẋ, x, u, p, t)
+```
+When using this interface, the dynamics is called using an additional input `ẋ` as the first argument, and the return value is expected to be the residual of the entire state descriptor. To use the implicit form, pass `residual = true`. With ``x_0 = x(t)``, ``x_1 = x(t+T_s)`` and ``ẋ = (x_1 - x_0)/T_s``, the rows `x_inds` of the residual solved for are ``\\tfrac{1}{2}\\big(F(ẋ, x_0, u, p, t) + F(ẋ, x_1, u, p, t+T_s)\\big)`` and the rows `a_inds` are ``F(ẋ, x_1, u, p, t+T_s)``. The algebraic residuals are thus assumed to be located in the rows `a_inds` (the last `na` elements when `nx, na` are provided). For dynamics of the form ``M ẋ = f(x, u, p, t)`` with a constant matrix ``M``, this coincides with the trapezoidal rule ``M (x_1 - x_0) = \\tfrac{T_s}{2}\\big(f(x_0, u, p, t) + f(x_1, u, p, t+T_s)\\big)``. If ``M`` depends on ``x``, the method is second-order accurate but not identical to the trapezoidal rule applied to ``ẋ = M^{-1} f``.
 
 # Arguments:
 - `dyn`: Dynamics function (continuous time)
@@ -941,10 +955,16 @@ function coldyn_trapz(res, x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...
     x1 = x isa MVector ? SVector(x) : x
 
     if residual
-        error("Not yet implemented")
-        # allinds = 1:(nx+na)
-        # res          = dyn(ẋ[:,k], x[:,k], u, p, t+τ[k], args...)
-        # res[allinds] .= res
+        # Fully implicit form, see the docstring of Trapezoidal
+        ẋ = (x1 .- x0) ./ Ts
+        r0 = dyn(ẋ, x0, u, p, t,    args...)
+        r1 = dyn(ẋ, x1, u, p, t+Ts, args...)
+        if isempty(a_inds)
+            res .= (r0 .+ r1) ./ 2
+        else
+            @views res[x_inds] .= (r0[x_inds] .+ r1[x_inds]) ./ 2
+            @views res[a_inds] .= r1[a_inds]
+        end
     else
         f0 = dyn(x0, u, p, t,    args...)
         f1 = dyn(x1, u, p, t+Ts, args...)
@@ -962,28 +982,36 @@ function coldyn_trapz(res, x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...
 end
 
 function coldyn_trapz_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...)) where T
-    (; dyn, x_inds, a_inds) = integ
+    (; dyn, x_inds, a_inds, residual) = integ
 
-
-    f0 = dyn(x0, u, p, t,    args...)
-    f1 = dyn(x,  u, p, t+Ts, args...)
-    if isempty(a_inds)
-        if ingteg.scale_x !== nothing
-            return (x0 .- x .+ (Ts/2) .* (f0 .+ f1)) ./ integ.scale_x
+    if residual
+        # Fully implicit form, see the docstring of Trapezoidal
+        ẋ = (x .- x0) ./ Ts
+        r0 = dyn(ẋ, x0, u, p, t,    args...)
+        r1 = dyn(ẋ, x,  u, p, t+Ts, args...)
+        if isempty(a_inds)
+            res = (r0 .+ r1) ./ 2
         else
-            return x0 .- x .+ (Ts/2) .* (f0 .+ f1)
+            res = [(r0[x_inds] .+ r1[x_inds]) ./ 2
+            r1[a_inds]]
         end
     else
-        res = [x0[x_inds] .- x[x_inds] .+ (Ts/2) .* (f0[x_inds] .+ f1[x_inds])
-        f1[a_inds]]
-        if integ.scale_x !== nothing
-            res .= res ./ integ.scale_x
-        end
-        if x isa Union{SVector, MVector} && !(res isa SVector)
-            return SVector{length(x)}(res)
+        f0 = dyn(x0, u, p, t,    args...)
+        f1 = dyn(x,  u, p, t+Ts, args...)
+        if isempty(a_inds)
+            res = x0 .- x .+ (Ts/2) .* (f0 .+ f1)
         else
-            return res
+            res = [x0[x_inds] .- x[x_inds] .+ (Ts/2) .* (f0[x_inds] .+ f1[x_inds])
+            f1[a_inds]]
         end
+    end
+    if integ.scale_x !== nothing
+        res = res ./ integ.scale_x
+    end
+    if x isa Union{SVector, MVector} && !(res isa SVector)
+        return SVector{length(x)}(res)
+    else
+        return res
     end
 end
 
