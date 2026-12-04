@@ -433,6 +433,32 @@ end
         x1 = adaptive_rk4(x, u, 0, 0; Ts=0.2)  # Uses supersample=4
         x2 = discrete_rk4(x, u, 0, 0; Ts=0.2, supersample=4)
         @test x1 ≈ x2
+
+        # Integrators without a supersample field are stepped manually. The steps must cover
+        # the requested Ts. The test uses ẋ = -x, for which one step of length h of the
+        # trapezoidal rule multiplies x by (1 - h/2)/(1 + h/2), and one step of backward Euler
+        # multiplies x by 1/(1 + h).
+        decay(x, u, p, t) = -x
+        Ts_impl = 0.1
+        Ts_long = 0.35
+        nsteps = ceil(Int, Ts_long / Ts_impl)
+        h = Ts_long / nsteps
+        x0 = SA[1.0]
+        u0 = SA[0.0]
+        adaptive_trapz = SeeToDee.AdaptiveStep(SeeToDee.Trapezoidal(decay, Ts_impl, 1, 0, 0; abstol=1e-12))
+        adaptive_be = SeeToDee.AdaptiveStep(SeeToDee.BackwardEuler(decay, Ts_impl, 1, 0, 0; abstol=1e-12))
+        @test adaptive_trapz.largest_Ts == Ts_impl
+        x_trapz = adaptive_trapz(x0, u0, 0, 0.0; Ts=Ts_long)
+        x_be = adaptive_be(x0, u0, 0, 0.0; Ts=Ts_long)
+        @test x_trapz[1] ≈ ((1 - h/2) / (1 + h/2))^nsteps rtol=1e-10
+        @test x_be[1] ≈ (1 / (1 + h))^nsteps rtol=1e-10
+        @test x_trapz[1] ≈ exp(-Ts_long) rtol=1e-3
+        # Time-varying dynamics verify that the time argument is advanced over the full step
+        ramp(x, u, p, t) = SA[t]
+        adaptive_trapz_ramp = SeeToDee.AdaptiveStep(SeeToDee.Trapezoidal(ramp, Ts_impl, 1, 0, 0; abstol=1e-12))
+        t0 = 0.2
+        x_ramp = adaptive_trapz_ramp(SA[0.0], u0, 0, t0; Ts=Ts_long)
+        @test x_ramp[1] ≈ ((t0 + Ts_long)^2 - t0^2) / 2 rtol=1e-10
     end
 
     @testset "SuperSampler" begin

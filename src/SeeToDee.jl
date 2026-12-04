@@ -53,7 +53,7 @@ x_next = adaptive_integrator(x, u, p, t; Ts=0.3)  # Uses supersample=6 internall
 # Notes
 - This wrapper does NOT use error control - it only ensures step sizes never exceed `largest_Ts`
 - For explicit integrators (`Rk4`, `Rk3`, `ForwardEuler`, `Heun`), uses built-in supersample mechanism
-- For implicit integrators (`SimpleColloc`, `Trapezoidal`), performs manual step subdivision
+- For integrators without a `supersample` field (e.g., `Trapezoidal`, `BackwardEuler`), takes `N = ceil(Int, Ts / largest_Ts)` steps of length `Ts / N`
 - When `Ts ≤ largest_Ts`, calls the integrator directly without subdivision
 
 # Examples
@@ -95,8 +95,8 @@ function (as::AdaptiveStep)(x, u, p, t, args...; Ts=as.integ.Ts, kwargs...)
             # In this case we turn supersampling off, since this is already taken into account in the largest Ts
             return as.integ(x, u, p, t, args...; Ts, supersample, kwargs...)
         else
-            new_Ts = as.largest_Ts / supersample
-            for i in 1:supersample-1
+            new_Ts = Ts / supersample
+            for i in 1:supersample
                 x = as.integ(x, u, p, t, args...; Ts=new_Ts, kwargs...)
                 t += new_Ts
             end
