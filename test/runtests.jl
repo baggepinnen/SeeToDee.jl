@@ -408,6 +408,46 @@ end
         @test @inferred(SeeToDee._assemble_residual(SA[1.0, 2.0], SA[3.0, 4.0], Bool[false, true])) === SA[1.0, 4.0]
     end
 
+    @testset "initialize with static state descriptors" begin
+        @info "Testing initialize with static state descriptors"
+        # State descriptor [z; x] with the algebraic equation z^3 + z = x
+        f_zx(s, u, p, t) = SA[s[1]^3 + s[1] - s[2], -s[1]]
+        f_zx_res(ds, s, u, p, t) = SA[s[1]^3 + s[1] - s[2], -s[1] - ds[2]]
+        integs = (
+            SeeToDee.SimpleColloc(f_zx, 0.1, [2], [1], 0; n = 3, abstol = 1e-12),
+            SeeToDee.Trapezoidal(f_zx, 0.1, [2], [1], 0; abstol = 1e-12),
+            SeeToDee.BackwardEuler(f_zx, 0.1, SA[2], SA[1], 0; abstol = 1e-12),
+            SeeToDee.Trapezoidal(f_zx_res, 0.1, [2], [1], 0; abstol = 1e-12, residual = true),
+        )
+        for integ in integs, s0 in (SA[0.0, 10.0], [0.0, 10.0], MVector(0.0, 10.0))
+            s0_copy = copy(s0)
+            s = SeeToDee.initialize(integ, s0, 0, 0)
+            @test typeof(s) == typeof(s0)
+            @test s[2] == 10.0
+            @test s[1]^3 + s[1] ≈ 10 rtol = 1e-10
+            @test s0 == s0_copy # The input is not modified
+            # A consistent state descriptor is returned unchanged, as a copy
+            s1 = SeeToDee.initialize(integ, s, 0, 0)
+            @test s1 == s
+            s isa SVector || @test s1 !== s
+        end
+        # Review cases: BigFloat in a SizedVector, a view, and integer differential variables
+        g(s, u, p, t) = [s[1] - s[2] / 2, -s[1]]
+        integ_g = SeeToDee.Trapezoidal(g, 0.1, [2], [1], 0)
+        s = SeeToDee.initialize(integ_g, SizedVector{2}(BigFloat[0, 3]), 0, 0)
+        @test s isa SizedVector{2, BigFloat} && s ≈ [1.5, 3]
+        @test SeeToDee.initialize(integ_g, view([0.0, 3.0], :), 0, 0) ≈ [1.5, 3]
+        h(s, u, p, t) = [s[1] - 1.0, zero(s[2])]
+        integ_h = SeeToDee.Trapezoidal(h, 0.1, [2], SA[1], 0)
+        @test SeeToDee.initialize(integ_h, [0, 2^53 + 1], 0, 0) == [1, 2^53 + 1]
+        @inferred SeeToDee.initialize(integ_h, [0.0, 2.0], 0, 0)
+        # Index sets of other types with an immutable static vector
+        for a_inds in (SA[CartesianIndex(1)], [CartesianIndex(1)], Bool[true, false], 1:1)
+            integ_a = SeeToDee.Trapezoidal(h, 0.1, [2], a_inds, 0)
+            @test SeeToDee.initialize(integ_a, SA[0.0, 2.0], 0, 0) === SA[1.0, 2.0]
+        end
+    end
+
     @testset "batch" begin
         @info "Testing batch"
         include("test_batch.jl")
