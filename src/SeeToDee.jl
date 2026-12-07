@@ -807,7 +807,7 @@ function coldyn(xv::AbstractArray{T}, (integ, x0, u, p, t, args...)) where T
             cv[inds_c]  .-= temp_dyn[inds_x]
             inds_c        = inds_c .+ (nx+na)
 
-            cv[inds_alg] .=  temp_dyn[nx+1:end]
+            cv[inds_alg] .=  temp_dyn[a_inds]
             inds_alg      = inds_alg .+ (nx+na)
             if integ.scale_x !== nothing
                 cv[allinds] ./= integ.scale_x
