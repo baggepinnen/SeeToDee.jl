@@ -363,6 +363,51 @@ end
         end
     end
 
+    @testset "out-of-place residual with algebraic variables not last" begin
+        @info "Testing out-of-place residual with algebraic variables not last"
+        # State descriptor [z; x], with the algebraic equation z^2 = 1 + 4t and ẋ = 1
+        f_zx(s, u, p, t) = SA[s[1]^2 - 1 - 4t, one(s[2])]
+        Ts = 0.25
+        for Integ in (SeeToDee.Trapezoidal, SeeToDee.BackwardEuler),
+                inds in (([2], [1]), (SA[2], SA[1])),
+                scale_x in (nothing, [1.0, 1e10]),
+                s0 in (SA[1.0, 0.0], [1.0, 0.0])
+            x_inds, a_inds = inds
+            oop = Integ(f_zx, Ts, x_inds, a_inds, 0; abstol = 1e-12, scale_x, inplace = false)
+            ip  = Integ(f_zx, Ts, x_inds, a_inds, 0; abstol = 1e-12, scale_x, inplace = true)
+            s_oop = oop(s0, 0, 0, 0.0)
+            @test s_oop[1]^2 ≈ 1 + 4Ts rtol = 1e-10
+            @test s_oop[2] ≈ Ts rtol = 1e-10
+            @test s_oop ≈ ip(s0, 0, 0, 0.0) rtol = 1e-10
+        end
+        # Single-precision state descriptor with a double-precision step
+        for Integ in (SeeToDee.Trapezoidal, SeeToDee.BackwardEuler)
+            oop = Integ((x, u, p, t) -> x, 0.25, 1:1, 2:2, 0; abstol = 1e-6, inplace = false)
+            ip  = Integ((x, u, p, t) -> x, 0.25, 1:1, 2:2, 0; abstol = 1e-6, inplace = true)
+            @test oop(Float32[1, 0], 0, 0, 0.0) ≈ ip(Float32[1, 0], 0, 0, 0.0)
+        end
+        # Matrix-valued ODE state without algebraic variables
+        X = reshape([1.0, 2.0, 3.0, 4.0], 2, 2)
+        @test SeeToDee.Trapezoidal((x, u, p, t) -> x, 0.5, 4, 0, 0; inplace = false)(X, 0, 0, 0.0) ≈ 5X / 3
+        for Integ in (SeeToDee.Trapezoidal, SeeToDee.BackwardEuler)
+            id = (x, u, p, t) -> x
+            # Bool mask as algebraic index set
+            ip = Integ(id, 0.25, [1], [2], 0; inplace = true)([1.0, 2.0], 0, 0, 0.0)
+            for s0 in (SA[1.0, 2.0], [1.0, 2.0])
+                @test Integ(id, 0.25, [1], Bool[false, true], 0; inplace = false)(s0, 0, 0, 0.0) ≈ ip
+            end
+            # Static matrix-valued state with algebraic variables and scale_x
+            XS = SA[1.0 3.0; 2.0 4.0]
+            r = Integ(id, 0.25, [1, 3], [2, 4], 0; inplace = false, scale_x = [2.0, 3.0])(XS, 0, 0, 0.0)
+            @test r isa SMatrix{2, 2}
+            @test r ≈ Integ(id, 0.25, [1, 3], [2, 4], 0; inplace = true, scale_x = [2.0, 3.0])(Matrix(XS), 0, 0, 0.0)
+        end
+        # The element type of the assembled residual does not depend on the content of the index set
+        @test @inferred(SeeToDee._assemble_residual(Float32[1, 2], [3.0, 4.0], Int[])) isa Vector{Float64}
+        @test @inferred(SeeToDee._assemble_residual(Float32[1, 2], [3.0, 4.0], [2])) == [1.0, 4.0]
+        @test @inferred(SeeToDee._assemble_residual(SA[1.0, 2.0], SA[3.0, 4.0], Bool[false, true])) === SA[1.0, 4.0]
+    end
+
     @testset "batch" begin
         @info "Testing batch"
         include("test_batch.jl")
