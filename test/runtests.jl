@@ -200,6 +200,86 @@ end
     @test x1 ≈ x12 rtol=5e-2
     @test x1 ≈ x13 rtol=5e-2
 
+    @testset "Trapezoidal residual form" begin
+        @info "Testing Trapezoidal residual form"
+        trapz_implicit = SeeToDee.Trapezoidal(cartpole_implicit, Ts, 4, 0, 1; abstol=1e-10, residual=true, scale_x=[1,2,3,4])
+        trapz_implicit_oop = SeeToDee.Trapezoidal(cartpole_implicit, Ts, 4, 0, 1; abstol=1e-10, residual=true, scale_x=[1,2,3,4], inplace=false)
+        @inferred trapz_implicit(x, u, 0, 0)
+        @inferred trapz_implicit_oop(x, u, 0, 0)
+        x14 = trapz_implicit(x, u, 0, 0)
+        x15 = trapz_implicit_oop(x, u, 0, 0)
+        @test x14 ≈ x15 rtol=1e-8
+        @test x1 ≈ x14 rtol=5e-2
+        # The mass matrix of cartpole_implicit depends on x, the residual form is therefore
+        # not identical to the trapezoidal rule applied to the explicit form. With smaller
+        # steps, both converge to the reference solution x4.
+        @test SeeToDee.SuperSampler(trapz_implicit, 10)(x, u, 0, 0) ≈ x4 rtol=1e-3
+        @test SeeToDee.SuperSampler(trapz_implicit_oop, 10)(x, u, 0, 0) ≈ x4 rtol=1e-3
+
+        # Index-1 DAE ẋ₁ = -x₁ + x₂, 0 = x₂ + 2x₁, i.e., ẋ₁ = -3x₁. The mass matrix is constant,
+        # the residual form thus coincides with the trapezoidal rule.
+        dae(x, u, p, t) = SA[-x[1] + x[2], x[2] + 2x[1]]
+        dae_res(dx, x, u, p, t) = SA[-x[1] + x[2] - dx[1], x[2] + 2x[1]]
+        h = 0.1
+        xd0 = SA[1.0, -2.0]
+        trapz_dae = SeeToDee.Trapezoidal(dae, h, 1, 1, 0; abstol=1e-12)
+        for inplace in (true, false)
+            trapz_dae_res = SeeToDee.Trapezoidal(dae_res, h, 1, 1, 0; abstol=1e-12, residual=true, inplace)
+            xr = trapz_dae_res(xd0, SA[0.0], 0, 0.0)
+            @test xr ≈ trapz_dae(xd0, SA[0.0], 0, 0.0) atol=1e-10
+            @test xr[1] ≈ (1 - 3h/2) / (1 + 3h/2) rtol=1e-10
+            @test xr[2] ≈ -2xr[1] rtol=1e-10
+            # Initialization of the algebraic variable for dynamics in residual form
+            @test SeeToDee.initialize(trapz_dae_res, [1.0, 0.0], [0.0], 0) ≈ [1.0, -2.0]
+        end
+        @test SeeToDee.initialize(trapz_dae, [1.0, 0.0], [0.0], 0) ≈ [1.0, -2.0]
+        colloc_dae_res = SimpleColloc(dae_res, h, 1, 1, 0; residual=true)
+        @test SeeToDee.initialize(colloc_dae_res, [1.0, 0.0], [0.0], 0) ≈ [1.0, -2.0]
+
+        # Cartesian pendulum, a DAE with constant mass matrix. The residual and explicit forms
+        # must produce identical trajectories.
+        Ts_p = 0.01
+        trapz_p = SeeToDee.Trapezoidal(cartesian_pendulum, Ts_p, 4, 1, 0; abstol=1e-12)
+        trapz_p_res = SeeToDee.Trapezoidal(cartesian_pendulum, Ts_p, 4, 1, 0; abstol=1e-12, residual=true)
+        θ0 = π/3
+        xp = [sin(θ0), -cos(θ0), 0, 0, -cos(θ0)] # Consistent initial condition, τ = u² + v² + y
+        xp_res = copy(xp)
+        for i = 1:50
+            xp = trapz_p(xp, 0, 0, (i-1)*Ts_p)
+            xp_res = trapz_p_res(xp_res, 0, 0, (i-1)*Ts_p)
+        end
+        @test xp_res ≈ xp rtol=1e-8
+        @test xp[1]^2 + xp[2]^2 ≈ 1 atol=1e-8
+
+        # Time-varying index-1 DAE ẋ₁ = -x₁ + x₂ + t, 0 = x₂ + 2x₁ - t, started from an inconsistent
+        # algebraic variable. The differential rows are averaged over both end points and the
+        # algebraic row is imposed at t + h, which yields a linear equation for x₁(t + h).
+        daet_res(dx, x, u, p, t) = SA[-x[1] + x[2] + t - dx[1], x[2] + 2x[1] - t]
+        t0 = 0.5
+        x10, x20 = 1.0, 0.7
+        x1_expected = (2x10/h + (-x10 + x20 + t0) + 2(t0 + h)) / (2/h + 3)
+        for inplace in (true, false)
+            integ = SeeToDee.Trapezoidal(daet_res, h, 1, 1, 0; abstol=1e-12, residual=true, inplace)
+            xr = integ(SA[x10, x20], SA[0.0], 0, t0)
+            @test xr[1] ≈ x1_expected rtol=1e-10
+            @test xr[2] ≈ t0 + h - 2xr[1] rtol=1e-10
+        end
+
+        # Residual functions that return the same array in every call, or that allocate the
+        # residual with the element type of x
+        shared = Dict{DataType, Any}()
+        function decay_shared(dx, x, u, p, t)
+            r = get!(() -> zeros(eltype(dx), 1), shared, eltype(dx))
+            r .= -x .- dx
+            r
+        end
+        decay_similar(dx, x, u, p, t) = (r = similar(x); r .= -x .- dx; r)
+        for f in (decay_shared, decay_similar), inplace in (true, false)
+            integ = SeeToDee.Trapezoidal(f, h, 1, 0, 0; abstol=1e-12, residual=true, inplace)
+            @test integ([1.0], [0.0], 0, 0.0)[1] ≈ (1 - h/2) / (1 + h/2) rtol=1e-10
+        end
+    end
+
     # using BenchmarkTools
     # @btime $discrete_dynamics($x, $u, 0, 0);
     # @btime $discrete_dynamics_implicit($x, $u, 0, 0); # Maybe a tiny improvement on this example
