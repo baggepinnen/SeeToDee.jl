@@ -850,19 +850,18 @@ end
 """
     initialize(integ, x0, u, p, t = 0.0; solver=integ.solver, abstol=integ.abstol)
 
-Given the differential state variables in `x0`, initialize the algebraic variables by solving the nonlinear problem `f(x,u,p,t) = 0` using the provided solver.
+Given the differential state variables in `x0`, initialize the algebraic variables by solving the nonlinear problem `f(x,u,p,t)[integ.a_inds] = 0` for the entries `integ.a_inds` of `x` using the provided solver.
 
 If the integrator uses the fully implicit form (`residual = true`), the algebraic residuals are the elements `a_inds` of `F(ẋ, x, u, p, t)` evaluated with `ẋ = 0`. The algebraic residuals are thus assumed not to depend on `ẋ`.
 
 # Arguments:
 - `integ`: An intergrator like [`SeeToDee.SimpleColloc`](@ref)
-- `x0`: Initial state descriptor (differential and algebraic variables, where the algebraic variables comes last)
+- `x0`: Initial state descriptor (differential and algebraic variables, where the algebraic variables are the entries `integ.a_inds`). `x0` may be an immutable static vector; it is not modified. For an immutable static vector, the element type of the result is the promotion of the element types of `x0` and of the solution.
 """
 function initialize(integ, x0, u, p, t=0.0, args...; solver = integ.solver, abstol = integ.abstol)
     (; dyn, nx, nu) = integ
     # u = zeros(nu)
     x0 = copy(x0)
-    diffinds = integ.x_inds
     alginds = integ.a_inds
     residual = hasproperty(integ, :residual) && integ.residual
     evaldyn = if residual
@@ -872,15 +871,41 @@ function initialize(integ, x0, u, p, t=0.0, args...; solver = integ.solver, abst
     end
     res0 = evaldyn(x0)
     norm(res0[alginds]) < abstol && return x0
-    res = function (z, _)
-        x0T = eltype(z).(x0)
-        x0T[alginds] .= z
-        evaldyn(x0T)[alginds]
-    end
+    res = (z, _) -> evaldyn(_with_entries(_mutability(x0), x0, alginds, z))[alginds]
     problem = NonlinearProblem(res, x0[alginds], p)
     solution = solve(problem, solver; abstol)
-    x0[alginds] .= solution.u
-    x0
+    _set_entries(_mutability(x0), x0, alginds, solution.u)
+end
+
+# `x` with the entries `inds` replaced by the entries of `z`, of element type `eltype(z)`, e.g.,
+# dual numbers during the Jacobian evaluation of the solver. A mutable `x` is copied, an
+# immutable static vector is constructed anew.
+function _with_entries(::Val{true}, x, inds, z)
+    xT = eltype(z).(x)
+    xT[inds] .= z
+    xT
+end
+_with_entries(::Val{false}, x::StaticVector, inds, z) = _replace_static(x, inds, z, eltype(z))
+
+# The result of initialize: `x` (a copy of the input) with the entries `inds` replaced by `z`.
+# A mutable `x` keeps its element type.
+_set_entries(::Val{true}, x, inds, z) = (x[inds] .= z; x)
+_set_entries(::Val{false}, x::StaticVector, inds, z) =
+    _replace_static(x, inds, z, promote_type(eltype(x), eltype(z)))
+
+function _replace_static(x::StaticVector, inds, z, ::Type{T}) where T
+    m = copyto!(similar(x, T), x)
+    if inds isa AbstractVector{Bool}
+        j = 0
+        for i in eachindex(inds)
+            inds[i] && (m[i] = z[j += 1])
+        end
+    else
+        for (j, i) in enumerate(inds)
+            m[i] = z[j]
+        end
+    end
+    similar_type(x, T)(m)
 end
 
 
