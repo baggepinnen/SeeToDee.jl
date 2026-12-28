@@ -419,7 +419,7 @@ end
         x = SA[2.0, 1.0]
         for Integ in (SeeToDee.Trapezoidal, SeeToDee.BackwardEuler),
                 (f, f_res, x_inds, a_inds) in ((ode, ode_res, 1:2, 1:0), (dae, dae_res, 1:1, 2:2)),
-                scale_x in (nothing, SA[1.0, 3.0]),
+                scale_x in (nothing, SA[1.0, 3.0], [1.0, 3.0]),
                 residual in (false, true),
                 kwargs in ((;), (; inplace = true), (; inplace = false))
             integ = Integ(residual ? f_res : f, 0.1, x_inds, a_inds, 0; abstol = 1e-12, scale_x, residual, kwargs...)
@@ -446,6 +446,41 @@ end
             @test x1 ≈ integ_static(x, nothing, nothing, 0.0) rtol = 1e-10
             step(x) = integ_static(x, nothing, nothing, 0.0)
             @test ForwardDiff.jacobian(step, x) ≈ ForwardDiff.jacobian(step, Vector(x)) rtol = 1e-8
+
+            # Matrix-valued state with algebraic variables and dynamics returning a vector. The
+            # columns are independent, scale_x applies to the rows of the matrix.
+            flat(x, u, p, t) = SA[-x[1], x[2] - x[1], -x[3], x[4] - x[3]]
+            flat_res(dx, x, u, p, t) = SA[-x[1] - dx[1], x[2] - x[1], -x[3] - dx[3], x[4] - x[3]]
+            column(x, u, p, t) = SA[-x[1], x[2] - x[1]]
+            XF = SA[1.0 2.0; 1.0 2.0]
+            x_column = Integ(column, 0.1, 1:1, 2:2, 0; abstol = 1e-12)(XF[:, 1], nothing, nothing, 0.0)
+            for (f, residual) in ((flat, false), (flat_res, true)),
+                    f in (f, (args...) -> Vector(f(args...))), scale_x in (nothing, [1.0, 3.0])
+                X1 = Integ(f, 0.1, [1, 3], [2, 4], 0; abstol = 1e-12, residual, scale_x)(XF, nothing, nothing, 0.0)
+                @test X1 isa SMatrix{2, 2, Float64}
+                @test X1 ≈ [x_column 2x_column] rtol = 1e-10
+            end
+        end
+
+        # The out-of-place and in-place residuals are equal, also when the residual is nonzero
+        for (Integ, f_ip, f_oop) in (
+                    (SeeToDee.Trapezoidal, SeeToDee.coldyn_trapz, SeeToDee.coldyn_trapz_oop),
+                    (SeeToDee.BackwardEuler, SeeToDee.coldyn_backeuler, SeeToDee.coldyn_backeuler_oop)),
+                (f, residual, x_inds, a_inds) in ((ode, false, 1:2, 1:0), (ode_res, true, 1:2, 1:0), (dae, false, 1:1, 2:2), (dae_res, true, 1:1, 2:2)),
+                f in (f, (args...) -> Vector(f(args...))),
+                scale_x in (nothing, SA[2.0, 3.0], [2.0, 3.0])
+            integ = Integ(f, 0.1, x_inds, a_inds, 0; residual, scale_x)
+            params = (integ, x, nothing, nothing, 0.0, 0.1)
+            x1 = SA[1.5, -0.7]
+            r = @inferred f_oop(x1, params)
+            @test r isa SVector{2, Float64}
+            @test r ≈ f_ip(zeros(2), Vector(x1), params) rtol = 1e-12
+        end
+
+        # Dynamics that return the same array in every call: ẋ = t
+        ramp_shared(x, u, p, t) = (p[1] = t; p)
+        for x in (SA[0.0], [0.0]), inplace in (true, false)
+            @test SeeToDee.Trapezoidal(ramp_shared, 1.0, 1, 0, 0; inplace)(x, nothing, [0.0], 0.0)[1] ≈ 0.5 rtol = 1e-10
         end
     end
 

@@ -991,7 +991,7 @@ When using this interface, the dynamics is called using an additional input `ẋ
 - `residual`: If `true` the dynamics function is assumed to return the residual of the entire state descriptor and have the signature `(ẋ, x, u, p, t) -> res`. This is sometimes called "fully implicit form".
 - `solver`: Any compatible SciML Nonlinear solver to use for the root finding problem
 - `scale_x`: If provided, the residual is scaled by this vector before being passed to the nonlinear solver, `res ./ scale_x`. This can help with convergence if the state variables have very different magnitudes.
-- `inplace`: If `true` (default), the nonlinear problem is formulated in place when the state is a mutable array. For an immutable state, e.g., an `SVector`, the out-of-place formulation is used irrespective of this option, and the step is allocation free if the dynamics is.
+- `inplace`: If `true` (default), the nonlinear problem is formulated in place when the state is mutable according to `ArrayInterface.ismutable`. For an immutable state, e.g., an `SVector`, the out-of-place formulation is used irrespective of this option.
 
 # Extended help
 - Super-sampling is not supported by this integrator, see [`SeeToDee.SuperSampler`](@ref).
@@ -1021,6 +1021,12 @@ end
 # a mutable initial guess, the out-of-place residual `f_oop` is therefore used for an immutable x0.
 _step_problem(::Val{true}, nlproblem, f_oop, x0, p) = SciMLBase.remake(nlproblem; u0=x0, p)
 _step_problem(::Val{false}, nlproblem, f_oop, x0, p) = NonlinearProblem{false}(f_oop, x0, p)
+
+# Converts `y`, e.g., the array returned by the dynamics, to an SArray of the same size as a static
+# state `x`. `y` may be a vector if `x` is a matrix. The result does not share memory with `y`.
+_static_like(x, y) = y
+_static_like(x::StaticArray, y) = similar_type(SArray, eltype(y), Size(x))(y)
+_static_like(x::StaticArray, y::StaticArray) = similar_type(SArray, eltype(y), Size(x))(Tuple(y))
 
 # Residual of the out-of-place integrators in the order of the state descriptor: the rows
 # `a_inds` are taken from `ra` and the remaining rows from `rx`.
@@ -1071,13 +1077,17 @@ function coldyn_trapz(res, x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...
             @views res[a_inds] .= r1[a_inds]
         end
     else
-        f0 = dyn(x0, u, p, t,    args...)
-        f1 = dyn(x1, u, p, t+Ts, args...)
+        f0 = dyn(x0, u, p, t, args...)
+        # The contribution of f0 is stored before the second evaluation, since dyn may return the same array in both calls
         if isempty(a_inds)
-            res .= x0 .- x1 .+ (Ts/2) .* (f0 .+ f1)
+            res .= x0 .- x1 .+ (Ts/2) .* f0
+            f1 = dyn(x1, u, p, t+Ts, args...)
+            res .+= (Ts/2) .* f1
         else
-            @views res[x_inds]  .= x0[x_inds] .- x1[x_inds] .+ (Ts/2) .* (f0[x_inds] .+ f1[x_inds])
-            @views res[a_inds] .=  f1[a_inds]
+            @views res[x_inds] .= x0[x_inds] .- x1[x_inds] .+ (Ts/2) .* f0[x_inds]
+            f1 = dyn(x1, u, p, t+Ts, args...)
+            @views res[x_inds] .+= (Ts/2) .* f1[x_inds]
+            @views res[a_inds] .= f1[a_inds]
         end
     end
     if integ.scale_x !== nothing
@@ -1087,28 +1097,22 @@ function coldyn_trapz(res, x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...
 end
 
 function coldyn_trapz_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...)) where T
-    (; dyn, x_inds, a_inds, residual) = integ
+    (; dyn, a_inds, residual) = integ
 
+    # The contribution of the first evaluation of dyn is stored in a new array before the second
+    # evaluation, since dyn may return the same array in both calls
     if residual
         # Fully implicit form, see the docstring of Trapezoidal
         ẋ = (x .- x0) ./ Ts
-        r0 = dyn(ẋ, _promote_eltype(x0, ẋ), u, p, t, args...)
-        r0h = r0 ./ 2 # A new array, since dyn may return the same array in both calls
-        r1 = dyn(ẋ, x, u, p, t+Ts, args...)
+        r0h = _static_like(x, dyn(ẋ, _promote_eltype(x0, ẋ), u, p, t, args...)) ./ 2
+        r1 = _static_like(x, dyn(ẋ, x, u, p, t+Ts, args...))
         res = _assemble_residual(r0h .+ r1 ./ 2, r1, a_inds)
     else
-        f0 = dyn(x0, u, p, t,    args...)
-        f1 = dyn(x,  u, p, t+Ts, args...)
-        res = _assemble_residual(x0 .- x .+ (Ts/2) .* (f0 .+ f1), f1, a_inds)
+        f0h = (Ts/2) .* _static_like(x, dyn(x0, u, p, t, args...))
+        f1 = _static_like(x, dyn(x, u, p, t+Ts, args...))
+        res = _assemble_residual(x0 .- x .+ f0h .+ (Ts/2) .* f1, f1, a_inds)
     end
-    if integ.scale_x !== nothing
-        res = res ./ integ.scale_x
-    end
-    if x isa Union{SVector, MVector} && !(res isa SVector)
-        return SVector{length(x)}(res)
-    else
-        return res
-    end
+    integ.scale_x === nothing ? res : _static_like(x, res ./ integ.scale_x)
 end
 
 function (integ::Trapezoidal)(x0::T, u, p, t, args...; Ts = integ.Ts, abstol=integ.abstol, return_retcode::Val=Val(false)) where T
@@ -1169,7 +1173,7 @@ When using this interface, the dynamics is called using an additional input `ẋ
 - `residual`: If `true` the dynamics function is assumed to return the residual of the entire state descriptor and have the signature `(ẋ, x, u, p, t) -> res`. This is sometimes called "fully implicit form".
 - `solver`: Any compatible SciML Nonlinear solver to use for the root finding problem
 - `scale_x`: If provided, the residual is scaled by this vector before being passed to the nonlinear solver, `res ./ scale_x`. This can help with convergence if the state variables have very different magnitudes.
-- `inplace`: If `true` (default), the nonlinear problem is formulated in place when the state is a mutable array. For an immutable state, e.g., an `SVector`, the out-of-place formulation is used irrespective of this option, and the step is allocation free if the dynamics is.
+- `inplace`: If `true` (default), the nonlinear problem is formulated in place when the state is mutable according to `ArrayInterface.ismutable`. For an immutable state, e.g., an `SVector`, the out-of-place formulation is used irrespective of this option.
 
 # Notes
 The backward Euler method is a first-order implicit method that is unconditionally stable (A-stable), making it suitable for stiff problems. The method solves:
@@ -1230,41 +1234,18 @@ function coldyn_backeuler(res, x::AbstractArray{T}, (integ, x0, u, p, t, Ts, arg
 end
 
 function coldyn_backeuler_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...)) where T
-    (; dyn, x_inds, a_inds, residual) = integ
+    (; dyn, a_inds, residual) = integ
 
     if residual
         # Fully implicit form
         ẋ = (x .- x0) ./ Ts
-        res = dyn(ẋ, x, u, p, t+Ts, args...)
-        if integ.scale_x !== nothing
-            res = res ./ integ.scale_x
-        end
-        if x isa Union{SVector, MVector} && !(res isa SVector)
-            return SVector{length(x)}(res)
-        else
-            return res
-        end
+        res = _static_like(x, dyn(ẋ, x, u, p, t+Ts, args...))
     else
         # Standard form
-        f1 = dyn(x, u, p, t+Ts, args...)
-        if isempty(a_inds)
-            if integ.scale_x !== nothing
-                return (x0 .- x .+ Ts .* f1) ./ integ.scale_x
-            else
-                return x0 .- x .+ Ts .* f1
-            end
-        else
-            res = _assemble_residual(x0 .- x .+ Ts .* f1, f1, a_inds)
-            if integ.scale_x !== nothing
-                res = res ./ integ.scale_x
-            end
-            if x isa Union{SVector, MVector} && !(res isa SVector)
-                return SVector{length(x)}(res)
-            else
-                return res
-            end
-        end
+        f1 = _static_like(x, dyn(x, u, p, t+Ts, args...))
+        res = _assemble_residual(x0 .- x .+ Ts .* f1, f1, a_inds)
     end
+    integ.scale_x === nothing ? res : _static_like(x, res ./ integ.scale_x)
 end
 
 function (integ::BackwardEuler)(x0::T, u, p, t, args...; Ts = integ.Ts, abstol=integ.abstol, return_retcode::Val=Val(false)) where T
