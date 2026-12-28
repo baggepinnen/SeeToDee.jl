@@ -413,6 +413,87 @@ end
         @test @inferred(SeeToDee._assemble_residual(SA[1.0, 2.0], SA[3.0, 4.0], Bool[false, true])) === SA[1.0, 4.0]
     end
 
+    @testset "implicit integrators with static state descriptors" begin
+        @info "Testing implicit integrators with static state descriptors"
+        # An in-place nonlinear problem with an SArray as initial guess is rejected by SciMLBase
+        ode(x, u, p, t) = SA[-x[1] + x[2]^2, -2x[2] + x[1]]
+        ode_res(dx, x, u, p, t) = ode(x, u, p, t) - dx
+        dae(x, u, p, t) = SA[-x[1] + x[2], x[2]^3 + x[2] - x[1]]
+        dae_res(dx, x, u, p, t) = SA[-x[1] + x[2] - dx[1], x[2]^3 + x[2] - x[1]]
+        step_allocations(integ::I, x) where I = @allocated integ(x, nothing, nothing, 0.0)
+        x = SA[2.0, 1.0]
+        for Integ in (SeeToDee.Trapezoidal, SeeToDee.BackwardEuler),
+                (f, f_res, x_inds, a_inds) in ((ode, ode_res, 1:2, 1:0), (dae, dae_res, 1:1, 2:2)),
+                scale_x in (nothing, SA[1.0, 3.0], [1.0, 3.0]),
+                residual in (false, true),
+                kwargs in ((;), (; inplace = true), (; inplace = false))
+            integ = Integ(residual ? f_res : f, 0.1, x_inds, a_inds, 0; abstol = 1e-12, scale_x, residual, kwargs...)
+            x1 = @inferred integ(x, nothing, nothing, 0.0)
+            @test x1 isa SVector{2, Float64}
+            @test x1 ≈ integ(Vector(x), nothing, nothing, 0.0) rtol = 1e-10
+            @test x1 ≈ integ(MVector(x), nothing, nothing, 0.0) rtol = 1e-10
+            step_allocations(integ, x)
+            @test step_allocations(integ, x) == 0
+        end
+        for Integ in (SeeToDee.Trapezoidal, SeeToDee.BackwardEuler)
+            # Single precision, matrix-valued state, dynamics returning a Vector, and differentiation
+            integ = Integ(ode, 0.1f0, 1:2, 1:0, 0; abstol = 1e-5)
+            @test integ(Float32.(x), nothing, nothing, 0f0) isa SVector{2, Float32}
+            decay = Integ((x, u, p, t) -> -x, 0.1, 4, 0, 0; abstol = 1e-12)
+            XS = SA[1.0 3.0; 2.0 4.0]
+            X1 = decay(XS, nothing, nothing, 0.0)
+            @test X1 isa SMatrix{2, 2, Float64}
+            @test X1 ≈ decay(Matrix(XS), nothing, nothing, 0.0) rtol = 1e-10
+            integ_static = Integ(ode, 0.1, 1:2, 1:0, 0; abstol = 1e-12)
+            integ_vector = Integ((args...) -> Vector(ode(args...)), 0.1, 1:2, 1:0, 0; abstol = 1e-12)
+            x1 = integ_vector(x, nothing, nothing, 0.0)
+            @test x1 isa SVector{2, Float64}
+            @test x1 ≈ integ_static(x, nothing, nothing, 0.0) rtol = 1e-10
+            step(x) = integ_static(x, nothing, nothing, 0.0)
+            @test ForwardDiff.jacobian(step, x) ≈ ForwardDiff.jacobian(step, Vector(x)) rtol = 1e-8
+
+            # Matrix-valued state with algebraic variables and dynamics returning a vector. The
+            # columns are independent, scale_x applies to the rows of the matrix.
+            flat(x, u, p, t) = SA[-x[1], x[2] - x[1], -x[3], x[4] - x[3]]
+            flat_res(dx, x, u, p, t) = SA[-x[1] - dx[1], x[2] - x[1], -x[3] - dx[3], x[4] - x[3]]
+            column(x, u, p, t) = SA[-x[1], x[2] - x[1]]
+            XF = SA[1.0 2.0; 1.0 2.0]
+            x_column = Integ(column, 0.1, 1:1, 2:2, 0; abstol = 1e-12)(XF[:, 1], nothing, nothing, 0.0)
+            for (f, residual) in ((flat, false), (flat_res, true)),
+                    f in (f, (args...) -> Vector(f(args...))), scale_x in (nothing, [1.0, 3.0], [1.0, 2.0, 3.0, 4.0], SA[1.0, 2.0, 3.0, 4.0])
+                X1 = Integ(f, 0.1, [1, 3], [2, 4], 0; abstol = 1e-12, residual, scale_x)(XF, nothing, nothing, 0.0)
+                @test X1 isa SMatrix{2, 2, Float64}
+                @test X1 ≈ [x_column 2x_column] rtol = 1e-10
+            end
+        end
+
+        # The out-of-place and in-place residuals are equal, also when the residual is nonzero
+        for (Integ, f_ip, f_oop) in (
+                    (SeeToDee.Trapezoidal, SeeToDee.coldyn_trapz, SeeToDee.coldyn_trapz_oop),
+                    (SeeToDee.BackwardEuler, SeeToDee.coldyn_backeuler, SeeToDee.coldyn_backeuler_oop)),
+                (f, residual, x_inds, a_inds) in ((ode, false, 1:2, 1:0), (ode_res, true, 1:2, 1:0), (dae, false, 1:1, 2:2), (dae_res, true, 1:1, 2:2)),
+                f in (f, (args...) -> Vector(f(args...))),
+                scale_x in (nothing, SA[2.0, 3.0], [2.0, 3.0])
+            integ = Integ(f, 0.1, x_inds, a_inds, 0; residual, scale_x)
+            params = (integ, x, nothing, nothing, 0.0, 0.1)
+            x1 = SA[1.5, -0.7]
+            r = @inferred f_oop(x1, params)
+            @test r isa SVector{2, Float64}
+            @test r ≈ f_ip(zeros(2), Vector(x1), params) rtol = 1e-12
+        end
+
+        # Scaling of a matrix-valued residual by row and by state variable
+        X, R = SA[1.0 2.0; 3.0 4.0], SA[1.0 6.0; 6.0 12.0]
+        @test @inferred(SeeToDee._scale_residual(X, R, [1.0, 3.0])) === SA[1.0 6.0; 2.0 4.0]
+        @test @inferred(SeeToDee._scale_residual(X, R, [1.0, 2.0, 3.0, 4.0])) === SA[1.0 2.0; 3.0 3.0]
+
+        # Dynamics that return the same array in every call: ẋ = t
+        ramp_shared(x, u, p, t) = (p[1] = t; p)
+        for x in (SA[0.0], [0.0]), inplace in (true, false)
+            @test SeeToDee.Trapezoidal(ramp_shared, 1.0, 1, 0, 0; inplace)(x, nothing, [0.0], 0.0)[1] ≈ 0.5 rtol = 1e-10
+        end
+    end
+
     @testset "initialize with static state descriptors" begin
         @info "Testing initialize with static state descriptors"
         # State descriptor [z; x] with the algebraic equation z^3 + z = x
