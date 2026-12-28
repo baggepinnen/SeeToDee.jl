@@ -19,11 +19,8 @@ function PartiallyLinearODE(φ, A, B, V; c = nothing, Bw = nothing, W = nothing)
     model
 end
 
-# Floating-point matrix. The product of an adjoint vector and a vector is a number and not a vector
 _float_matrix(M) = M
 _float_matrix(M::AbstractMatrix) = float.(M)
-_float_matrix(M::Union{Adjoint{<:Any,<:AbstractVector}, Transpose{<:Any,<:AbstractVector}}) = float.(collect(M))
-_float_matrix(M::Union{Adjoint{<:Any,<:StaticVector{N}}, Transpose{<:Any,<:StaticVector{N}}}) where N = float.(SMatrix{1,N}(M))
 
 _is_constant(M) = M isa Union{Nothing, AbstractMatrix}
 _is_constant(m::PartiallyLinearODE) = _is_constant(m.A) && _is_constant(m.B) && _is_constant(m.V) && _is_constant(m.Bw) && _is_constant(m.W)
@@ -42,51 +39,11 @@ function _check_sizes(A, B, V, Bw, W)
     nothing
 end
 
-# exp(A*h) and the integral of exp(A*s) from 0 to h, by scaling, truncated Taylor series and doubling
-# Supports static arrays and numeric types for which no matrix exponential is available, e.g., ForwardDiff.Dual
-# P = exp(A*h) - I is used in the doubling, since the contribution of slow modes to exp(A*h) is lost in the rounding errors if
-# the scaling is determined by modes that are much faster
-function _exp_and_integral(A::AbstractMatrix, h)
-    Ah = A * h
-    n = maximum(sum(abs, Ah; dims = 1))
-    isfinite(n) || throw(ArgumentError("The matrix A*h has elements that are not finite."))
-    doublings = 0
-    while n > 1/2
-        n /= 2
-        Ah = Ah / 2
-        h = h / 2
-        doublings += 1
-    end
-    term = one(Ah)
-    S = term
-    tol = eps(float(typeof(ForwardDiff.value(n))))
-    bound = one(tol)
-    k = 1
-    while bound > tol / 100
-        term = term * Ah / (k + 1)
-        S = S + term
-        bound /= 2(k + 1)
-        k += 1
-    end
-    G = S * h
-    P = Ah * S
-    for _ in 1:doublings
-        G = 2G + P * G
-        P = 2P + P * P
-    end
-    one(P) + P, G
+# exp(A*h) and the integral of exp(A*s) from 0 to h
+function _exp_and_integral(A, h)
+    E, φ₁ = _phi_functions(A * h, 1)
+    E, h * φ₁
 end
-
-_mul(A, B) = A * B
-_mul(A, ::Nothing) = nothing
-_mul(::Nothing, B) = nothing
-_mul(::Nothing, ::Nothing) = nothing
-_add(a, b) = a + b
-_add(a, ::Nothing) = a
-_add(::Nothing, b) = b
-_add(::Nothing, ::Nothing) = nothing
-_transpose_mul(A, B) = A' * B
-_transpose_mul(::Nothing, B) = nothing
 
 # Coefficients of x⁺ = A x + Gc c + Bw w + B d(V'x + W'w + Ge c), M = V'B in the coordinates of the model
 _discretize(integ::AbstractPartiallyLinearIntegrator, Ts, u, p, t) = _discretize(typeof(integ), integ.model, Ts, u, p, t)
@@ -124,7 +81,7 @@ _evaluation_time(::ExponentialEuler, t, Ts) = t
 
 function _discretize(::Type{<:ExponentialEuler}, A, B, V, Bw, W, h)
     E, G = _exp_and_integral(A, h)
-    (; A = E, B = G * B, V, Bw = _mul(G, Bw), W, Gc = G, Ge = nothing, M = nothing)
+    (; A = E, B = G * B, V, Bw = Bw === nothing ? nothing : G * Bw, W, Gc = G, Ge = nothing, M = nothing)
 end
 
 _nonlinear_step(::ExponentialEuler, M, φ::F, z, h) where F = φ(z)
@@ -154,7 +111,7 @@ The discrete-time dynamics depend nonlinearly on the state through a vector of t
 
 The inputs `u` and `w` are assumed constant during the sample interval. Functions of time are evaluated at the center of the interval, and assumed constant during the interval.
 
-If all arrays, including those returned by functions, are of type `SArray`, this integrator is allocation free.
+If all arrays, including those returned by functions, are of type `SArray`, and all matrices are constant, this integrator is allocation free.
 
 # Example
 A mass-spring system with nonlinear friction
@@ -188,8 +145,12 @@ _evaluation_time(::StrangSplitting, t, Ts) = t + Ts / 2
 function _discretize(::Type{<:StrangSplitting}, A, B, V, Bw, W, h)
     E, G = _exp_and_integral(A, h / 2)
     Gc = E * G + G
-    GV = G' * V
-    (; A = E * E, B = E * B, V = E' * V, Bw = _mul(Gc, Bw), W = _add(W, _transpose_mul(Bw, GV)), Gc, Ge = GV', M = V' * B)
+    Ge = V' * G
+    if Bw !== nothing # The input w affects V'x during the first half of the interval
+        W = W === nothing ? Bw' * Ge' : W + Bw' * Ge'
+        Bw = Gc * Bw
+    end
+    (; A = E * E, B = E * B, V = E' * V, Bw, W, Gc, Ge, M = V' * B)
 end
 
 _is_exactly_zero(x) = iszero(x)
@@ -228,7 +189,7 @@ end
 function (d::NonlinearStep)(z)
     (; integ, u, p, t) = d
     φ = integ.model.φ
-    _nonlinear_step(integ, d.M, z -> φ(z, u, p, t), _add(z, d.offset), d.h)
+    _nonlinear_step(integ, d.M, z -> φ(z, u, p, t), d.offset === nothing ? z : z + d.offset, d.h)
 end
 
 """
@@ -246,18 +207,22 @@ function partially_linear_form(integ::AbstractPartiallyLinearIntegrator, u, p, t
     te = _evaluation_time(integ, t, Ts)
     C = _coefficients(integ, Ts, u, p, te)
     c = _evaluate(integ.model.c, u, p, te)
-    d = NonlinearStep(integ, C.M, _mul(C.Ge, c), Ts, u, p, te)
-    (; C.A, C.B, c = _mul(C.Gc, c), C.Bw, C.V, C.W, d)
+    offset = c === nothing || C.Ge === nothing ? nothing : C.Ge * c
+    d = NonlinearStep(integ, C.M, offset, Ts, u, p, te)
+    (; C.A, C.B, c = c === nothing ? nothing : C.Gc * c, C.Bw, C.V, C.W, d)
 end
 
 function (integ::AbstractPartiallyLinearIntegrator)(x, u, p, t; Ts = integ.Ts)
     (; A, B, c, V, d) = partially_linear_form(integ, u, p, t; Ts)
-    _add(A * x + B * d(V' * x), c)
+    x⁺ = A * x + B * d(V' * x)
+    c === nothing ? x⁺ : x⁺ + c
 end
 
 function (integ::AbstractPartiallyLinearIntegrator)(x, u, p, t, w; Ts = integ.Ts)
     integ.model.Bw === integ.model.W === nothing && throw(ArgumentError("The dynamics have no input w, provide Bw or W when creating the integrator."))
     (; A, B, c, Bw, V, W, d) = partially_linear_form(integ, u, p, t; Ts)
-    x⁺ = A * x + B * d(_add(V' * x, _transpose_mul(W, w)))
-    _add(_add(x⁺, _mul(Bw, w)), c)
+    z = W === nothing ? V' * x : V' * x + W' * w
+    x⁺ = A * x + B * d(z)
+    x⁺ = Bw === nothing ? x⁺ : x⁺ + Bw * w
+    c === nothing ? x⁺ : x⁺ + c
 end

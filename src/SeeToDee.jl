@@ -493,7 +493,7 @@ function _phi_functions(Lh::AbstractMatrix, kmax::Int)
     end
     expM = exp(M)
     if Lh isa SMatrix
-        [SMatrix{n, n}(expM[1:n, k*n+1:(k+1)*n]) for k in 0:kmax]
+        [typeof(Lh)(expM[1:n, k*n+1:(k+1)*n]) for k in 0:kmax]
     else
         [expM[1:n, k*n+1:(k+1)*n] for k in 0:kmax]
     end

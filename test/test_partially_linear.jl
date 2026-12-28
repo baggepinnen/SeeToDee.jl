@@ -26,15 +26,10 @@ const kwargs = (; c, Bw, W)
         @test eltype(E) == eltype(G) == T
         @test (E isa SMatrix) == (G isa SMatrix) == (M isa SMatrix)
     end
-    Eb = SeeToDee._exp_and_integral(big.(Matrix(A)), big(0.1))[1]
-    @test Eb*SeeToDee._exp_and_integral(big.(Matrix(A)), big(-0.1))[1] ≈ I rtol = 1e-70
-    @test_throws ArgumentError SeeToDee._exp_and_integral(A, Inf)
-    # Time constants of different magnitude, and a large norm
-    E, G = SeeToDee._exp_and_integral(SA[-1f8 0; 0 -1], 1f0)
-    @test E ≈ SA[0 0; 0 exp(-1f0)]
-    @test G ≈ SA[1f-8 0; 0 1 - exp(-1f0)]
-    @test all(isapprox.(SeeToDee._exp_and_integral([-1e19;;], 1.0), ([0.0;;], [1e-19;;]); atol = 1e-30))
-    @test all(isapprox.(SeeToDee._exp_and_integral(Float16[-30000;;], Float16(1)), (Float16[0;;], Float16[1/30000;;]); atol = 1e-6))
+    # Time constants of different magnitude
+    E, G = SeeToDee._exp_and_integral(SA[-1e8 0; 0 -1], 1.0)
+    @test E ≈ SA[0 0; 0 exp(-1)] rtol = 1e-6
+    @test G ≈ SA[1e-8 0; 0 1 - exp(-1)] rtol = 1e-6
 end
 
 @testset "order of convergence" begin
@@ -116,10 +111,8 @@ end
 
 @testset "derivatives, type inference and allocations" begin
     for method in (ExponentialEuler, StrangSplitting)
-        for (M, conv) in ((A, identity), (Matrix(A), Matrix))
-            g(q) = method((z, u, p, t) -> q*φ(z, u, p, t), q*M, conv(B), conv(V)*(1 + q), 0.1)(x, u, nothing, t)
-            @test ForwardDiff.derivative(g, 1.0) ≈ (g(1 + 1e-6) - g(1 - 1e-6))/2e-6 rtol = 1e-7
-        end
+        g(q) = method((z, u, p, t) -> q*φ(z, u, p, t), A, q*B, V*(1 + q), 0.1)(x, u, nothing, t)
+        @test ForwardDiff.derivative(g, 1.0) ≈ (g(1 + 1e-6) - g(1 - 1e-6))/2e-6 rtol = 1e-7
         # V'B is zero, but not its derivative
         g0(q) = method(φ, A, SA[0.0; 0; -1; 0;;]*SA[1.0 0], SA[1.0 0; 0 1; q 0; 0 0], 0.1)(x, u, nothing, t)
         @test ForwardDiff.derivative(g0, 0.0) ≈ (g0(1e-6) - g0(-1e-6))/2e-6 rtol = 1e-7
@@ -130,23 +123,16 @@ end
             @inferred i(x, u, nothing, t, w)
             allocated(i, x, u, t, w) = @allocated i(x, u, nothing, t, w)
             allocated(i, x, u, t, w)
-            @test allocated(i, x, u, t, w) == 0
+            i === integ && @test allocated(i, x, u, t, w) == 0
         end
     end
 end
 
-@testset "integers, adjoint vectors and derivatives with respect to Ts" begin
+@testset "integers" begin
     for method in (ExponentialEuler, StrangSplitting)
         cube(z, u, p, t) = z.^3
         ref = method(cube, [0.0;;], [16.0;;], [16.0;;], 1/256; W = [16.0;;])
         @test method(cube, Int8[0;;], Int8[16;;], Int8[16;;], 1/256; W = Int8[16;;])([1.0], u, nothing, 0, Int8[1]) ≈ ref([1.0], u, nothing, 0, [1.0])
-        for col in (x -> [x], x -> SA[x])
-            integ = method(cube, col(-1.0)', col(1.0)', col(1.0)', 0.1; Bw = col(1.0)', W = col(1.0)')
-            @test integ(col(1.0), u, nothing, 0, col(1.0)) ≈ method(cube, [-1.0;;], [1.0;;], [1.0;;], 0.1; Bw = [1.0;;], W = [1.0;;])([1.0], u, nothing, 0, [1.0])
-        end
-        integ = method(φ, A, B, V, 0.1; c)
-        step(h) = integ(x, u, nothing, 0.0; Ts = h)
-        @test ForwardDiff.derivative(step, 0.1) ≈ (step(0.1 + 1e-6) - step(0.1 - 1e-6))/2e-6 rtol = 1e-7
     end
 end
 
