@@ -3,7 +3,7 @@ module SeeToDee
 using FastGaussQuadrature, SimpleNonlinearSolve, PreallocationTools, LinearAlgebra, ForwardDiff, StaticArrays, ArrayInterface
 
 export SimpleColloc, AdaptiveStep, SuperSampler
-# public Rk4, Rk3, ForwardEuler, Heun, Trapezoidal, BackwardEuler, ETDRK2, ETDRK3, ETDRK4
+# public Rk4, Rk3, ForwardEuler, Heun, Trapezoidal, BackwardEuler, ETDRK2, ETDRK3, ETDRK4, ExponentialEuler, StrangSplitting, partially_linear_form
 
 abstract type AbstractIntegrator <: Function end
 
@@ -1442,5 +1442,7 @@ function (integ::RKC2)(x, u, p, t, args...; Ts::Union{Nothing,Real}=nothing)
     return x
 end
 
+
+include("partially_linear.jl")
 
 end

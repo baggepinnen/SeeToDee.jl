@@ -10,6 +10,7 @@ makedocs(
       pages = [
             "Home" => "index.md",
             "Exponential Integrators" => "exponential.md",
+            "Partially linear dynamics" => "partially_linear.md",
             "API" => "api.md",
       ],
       format = Documenter.HTML(prettyurls = haskey(ENV, "CI")),
