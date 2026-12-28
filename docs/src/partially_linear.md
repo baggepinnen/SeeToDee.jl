@@ -90,7 +90,7 @@ end
 ## Matrices that depend on inputs and parameters
 The matrices may be given as functions of `(u, p, t)`. The matrix exponential is then computed in each call, without allocations if the functions return static matrices with elements of type `Float32` or `Float64`. If the matrices depend only on parameters that are constant during a simulation, it is more efficient to evaluate them before the integrator is created.
 
-Differentiation with ForwardDiff with respect to parameters in ``A`` requires no additional packages if ``A`` is an `SMatrix` and the dual numbers are based on `Float32` or `Float64`. For other types, it requires a method of the matrix exponential for dual numbers, which is not part of this package. It can be defined using ExponentialUtilities.jl
+Differentiation with ForwardDiff with respect to parameters in ``A`` requires no additional packages for first and second derivatives if ``A`` is an `SMatrix` and the dual numbers are based on `Float32` or `Float64`. In other cases, it requires a method of the matrix exponential for dual numbers, which is not part of this package. It can be defined using ExponentialUtilities.jl
 ```julia
 import LinearAlgebra, ForwardDiff, ExponentialUtilities
 LinearAlgebra.exp!(A::AbstractMatrix{<:ForwardDiff.Dual}) = ExponentialUtilities.exponential!(A)

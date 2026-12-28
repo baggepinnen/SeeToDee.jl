@@ -83,7 +83,7 @@ _value(x::ForwardDiff.Dual) = _value(ForwardDiff.value(x))
 # Scaling and squaring without allocations. With D(Z) = exp(Z) - I = Zφ₁(Z), the squaring is φ₁(2Z) = φ₁ + Dφ₁/2 and
 # D(2Z) = 2D + D². The use of D instead of exp(Z) retains the slow modes of a stiff matrix, which are otherwise lost in
 # rounding if ‖Z‖ ≪ ‖Ah‖. The rounding error of the exponential I + D is relative to I, not to the exponential.
-function _exp_and_integral(A::SMatrix{n,n,<:_SeriesEltype}, h::_SeriesEltype) where n
+function _exp_and_integral(A::SMatrix{n,n,<:_SeriesEltype}, h::Union{Integer,_SeriesEltype}) where n
     Ah = A * h
     normAh = maximum(sum(abs, _value.(Ah); dims = Val(1)))
     isfinite(normAh) || throw(ArgumentError("The norm of A*h is not finite."))
