@@ -455,7 +455,7 @@ end
             XF = SA[1.0 2.0; 1.0 2.0]
             x_column = Integ(column, 0.1, 1:1, 2:2, 0; abstol = 1e-12)(XF[:, 1], nothing, nothing, 0.0)
             for (f, residual) in ((flat, false), (flat_res, true)),
-                    f in (f, (args...) -> Vector(f(args...))), scale_x in (nothing, [1.0, 3.0])
+                    f in (f, (args...) -> Vector(f(args...))), scale_x in (nothing, [1.0, 3.0], [1.0, 2.0, 3.0, 4.0], SA[1.0, 2.0, 3.0, 4.0])
                 X1 = Integ(f, 0.1, [1, 3], [2, 4], 0; abstol = 1e-12, residual, scale_x)(XF, nothing, nothing, 0.0)
                 @test X1 isa SMatrix{2, 2, Float64}
                 @test X1 ≈ [x_column 2x_column] rtol = 1e-10
@@ -476,6 +476,11 @@ end
             @test r isa SVector{2, Float64}
             @test r ≈ f_ip(zeros(2), Vector(x1), params) rtol = 1e-12
         end
+
+        # Scaling of a matrix-valued residual by row and by state variable
+        X, R = SA[1.0 2.0; 3.0 4.0], SA[1.0 6.0; 6.0 12.0]
+        @test @inferred(SeeToDee._scale_residual(X, R, [1.0, 3.0])) === SA[1.0 6.0; 2.0 4.0]
+        @test @inferred(SeeToDee._scale_residual(X, R, [1.0, 2.0, 3.0, 4.0])) === SA[1.0 2.0; 3.0 3.0]
 
         # Dynamics that return the same array in every call: ẋ = t
         ramp_shared(x, u, p, t) = (p[1] = t; p)

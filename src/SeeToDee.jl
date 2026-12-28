@@ -1028,6 +1028,13 @@ _static_like(x, y) = y
 _static_like(x::StaticArray, y) = similar_type(SArray, eltype(y), Size(x))(y)
 _static_like(x::StaticArray, y::StaticArray) = similar_type(SArray, eltype(y), Size(x))(Tuple(y))
 
+# For a static matrix-valued state `x`, `scale_x` contains one element per row or one per state variable.
+_scale_residual(x, res, ::Nothing) = res
+_scale_residual(::StaticArray, res, ::Nothing) = res
+_scale_residual(x, res, scale_x) = res ./ scale_x
+_scale_residual(x::StaticArray, res, scale_x) =
+    length(scale_x) == length(x) ? res ./ _static_like(x, scale_x) : _static_like(x, res ./ scale_x)
+
 # Residual of the out-of-place integrators in the order of the state descriptor: the rows
 # `a_inds` are taken from `ra` and the remaining rows from `rx`.
 function _assemble_residual(rx, ra, a_inds)
@@ -1112,7 +1119,7 @@ function coldyn_trapz_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...)
         f1 = _static_like(x, dyn(x, u, p, t+Ts, args...))
         res = _assemble_residual(x0 .- x .+ f0h .+ (Ts/2) .* f1, f1, a_inds)
     end
-    integ.scale_x === nothing ? res : _static_like(x, res ./ integ.scale_x)
+    _scale_residual(x, res, integ.scale_x)
 end
 
 function (integ::Trapezoidal)(x0::T, u, p, t, args...; Ts = integ.Ts, abstol=integ.abstol, return_retcode::Val=Val(false)) where T
@@ -1245,7 +1252,7 @@ function coldyn_backeuler_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args
         f1 = _static_like(x, dyn(x, u, p, t+Ts, args...))
         res = _assemble_residual(x0 .- x .+ Ts .* f1, f1, a_inds)
     end
-    integ.scale_x === nothing ? res : _static_like(x, res ./ integ.scale_x)
+    _scale_residual(x, res, integ.scale_x)
 end
 
 function (integ::BackwardEuler)(x0::T, u, p, t, args...; Ts = integ.Ts, abstol=integ.abstol, return_retcode::Val=Val(false)) where T
