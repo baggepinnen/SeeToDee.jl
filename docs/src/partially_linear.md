@@ -60,7 +60,9 @@ F.A*x + F.c + F.B*F.d(F.V'x) ≈ integ(x, u, nothing, 0.0)
 ```
 
 ## Matrices that depend on inputs and parameters
-The matrices may be given as functions of `(u, p, t)`. The matrix exponential is then computed in each call. If the matrices depend only on parameters that are constant during a simulation, it is more efficient to evaluate them before the integrator is created. Differentiation with ForwardDiff with respect to parameters in ``A`` requires a method of the matrix exponential for dual numbers, which is not part of this package. It can be defined using ExponentialUtilities.jl
+The matrices may be given as functions of `(u, p, t)`. The matrix exponential is then computed in each call, without allocations if the functions return static matrices. If the matrices depend only on parameters that are constant during a simulation, it is more efficient to evaluate them before the integrator is created.
+
+Differentiation with ForwardDiff with respect to parameters in ``A`` requires no additional packages if ``A`` is an `SMatrix`. For other matrix types, it requires a method of the matrix exponential for dual numbers, which is not part of this package. It can be defined using ExponentialUtilities.jl
 ```julia
 import LinearAlgebra, ForwardDiff, ExponentialUtilities
 LinearAlgebra.exp!(A::AbstractMatrix{<:ForwardDiff.Dual}) = ExponentialUtilities.exponential!(A)

@@ -41,7 +41,7 @@ end
 
 # exp(A*h) and the integral of exp(A*s) from 0 to h
 function _exp_and_integral(A, h)
-    E, φ₁ = _phi_functions(A * h, 1)
+    E, φ₁ = _phi_functions(A * h, Val(1))
     E, h * φ₁
 end
 
@@ -111,7 +111,7 @@ The discrete-time dynamics depend nonlinearly on the state through a vector of t
 
 The inputs `u` and `w` are assumed constant during the sample interval. Functions of time are evaluated at the center of the interval, and assumed constant during the interval.
 
-If all arrays, including those returned by functions, are of type `SArray`, and all matrices are constant, this integrator is allocation free.
+If all arrays, including those returned by functions, are of type `SArray`, this integrator is allocation free.
 
 # Example
 A mass-spring system with nonlinear friction

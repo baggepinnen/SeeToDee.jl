@@ -1,7 +1,7 @@
 module PartiallyLinearTests # Separate namespace, since the file defines constants
 using SeeToDee, StaticArrays, LinearAlgebra, ForwardDiff, Test, JET
 import ExponentialUtilities
-# Required for derivatives with respect to parameters in A, see the documentation
+# Required for derivatives with respect to parameters in A if A is not an SMatrix, see the documentation
 LinearAlgebra.exp!(A::AbstractMatrix{<:ForwardDiff.Dual}) = ExponentialUtilities.exponential!(A)
 import SeeToDee: ExponentialEuler, StrangSplitting, partially_linear_form
 
@@ -31,8 +31,13 @@ const kwargs = (; c, Bw, W)
     end
     # Time constants of different magnitude
     E, G = SeeToDee._exp_and_integral(SA[-1e8 0; 0 -1], 1.0)
-    @test E ≈ SA[0 0; 0 exp(-1)] rtol = 1e-6
-    @test G ≈ SA[1e-8 0; 0 1 - exp(-1)] rtol = 1e-6
+    @test E ≈ SA[0 0; 0 exp(-1)] rtol = 1e-14
+    @test G ≈ SA[1e-8 0; 0 1 - exp(-1)] rtol = 1e-14
+    # φ-functions of static matrices, compared with the method for general matrices
+    for M in (A, 100A - 50I, 0A, Float32.(A)), k in 1:3
+        Φ = @inferred SeeToDee._phi_functions(M, Val(k))
+        @test all(isapprox.(Φ, SeeToDee._phi_functions(Matrix(M), Val(k)); rtol = 1e4*eps(eltype(M))))
+    end
 end
 
 @testset "order of convergence" begin
@@ -122,13 +127,13 @@ end
         g0(q) = method(φ, A, SA[0.0; 0; -1; 0;;]*SA[1.0 0], SA[1.0 0; 0 1; q 0; 0 0], 0.1)(x, u, nothing, t)
         @test ForwardDiff.derivative(g0, 0.0) ≈ (g0(1e-6) - g0(-1e-6))/2e-6 rtol = 1e-7
         integ = method(φ, A, B, V, 0.1; kwargs...)
-        fun = method(φ, (u, p, t) -> A, B, V, 0.1; kwargs...)
+        fun = method(φ, (u, p, t) -> 10A, B, V, 0.1; kwargs...) # The norm of A requires scaling in the matrix exponential
         for i in (integ, fun)
             @test_opt i(x, u, nothing, t, w)
             @inferred i(x, u, nothing, t, w)
             allocated(i, x, u, t, w) = @allocated i(x, u, nothing, t, w)
             allocated(i, x, u, t, w)
-            i === integ && @test allocated(i, x, u, t, w) == 0
+            @test allocated(i, x, u, t, w) == 0
         end
     end
 end
