@@ -991,6 +991,7 @@ When using this interface, the dynamics is called using an additional input `ẋ
 - `residual`: If `true` the dynamics function is assumed to return the residual of the entire state descriptor and have the signature `(ẋ, x, u, p, t) -> res`. This is sometimes called "fully implicit form".
 - `solver`: Any compatible SciML Nonlinear solver to use for the root finding problem
 - `scale_x`: If provided, the residual is scaled by this vector before being passed to the nonlinear solver, `res ./ scale_x`. This can help with convergence if the state variables have very different magnitudes.
+- `inplace`: If `true` (default), the nonlinear problem is formulated in place when the state is a mutable array. For an immutable state, e.g., an `SVector`, the out-of-place formulation is used irrespective of this option, and the step is allocation free if the dynamics is.
 
 # Extended help
 - Super-sampling is not supported by this integrator, see [`SeeToDee.SuperSampler`](@ref).
@@ -1015,6 +1016,11 @@ function Trapezoidal(dyn, Ts::T0, x_inds::AbstractVector{Int}, a_inds, nu::Int; 
 
     Trapezoidal(dyn, Ts, nx, x_inds, a_inds, nu, abstol, problem, solver, residual, scale_x)
 end
+
+# The nonlinear problem of one step of Trapezoidal and BackwardEuler. An in-place problem requires
+# a mutable initial guess, the out-of-place residual `f_oop` is therefore used for an immutable x0.
+_step_problem(::Val{true}, nlproblem, f_oop, x0, p) = SciMLBase.remake(nlproblem; u0=x0, p)
+_step_problem(::Val{false}, nlproblem, f_oop, x0, p) = NonlinearProblem{false}(f_oop, x0, p)
 
 # Residual of the out-of-place integrators in the order of the state descriptor: the rows
 # `a_inds` are taken from `ra` and the remaining rows from `rx`.
@@ -1106,7 +1112,7 @@ function coldyn_trapz_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args...)
 end
 
 function (integ::Trapezoidal)(x0::T, u, p, t, args...; Ts = integ.Ts, abstol=integ.abstol, return_retcode::Val=Val(false)) where T
-    problem = SciMLBase.remake(integ.nlproblem, u0=x0, p=(integ, x0, u, p, t, Ts, args...))
+    problem = _step_problem(_mutability(x0), integ.nlproblem, coldyn_trapz_oop, x0, (integ, x0, u, p, t, Ts, args...))
     solution = solve(problem, integ.solver; abstol)
     if return_retcode isa Val{false} && !SciMLBase.successful_retcode(solution)
         @warn "Nonlinear solve failed to converge" solution.retcode maxlog=10
@@ -1163,6 +1169,7 @@ When using this interface, the dynamics is called using an additional input `ẋ
 - `residual`: If `true` the dynamics function is assumed to return the residual of the entire state descriptor and have the signature `(ẋ, x, u, p, t) -> res`. This is sometimes called "fully implicit form".
 - `solver`: Any compatible SciML Nonlinear solver to use for the root finding problem
 - `scale_x`: If provided, the residual is scaled by this vector before being passed to the nonlinear solver, `res ./ scale_x`. This can help with convergence if the state variables have very different magnitudes.
+- `inplace`: If `true` (default), the nonlinear problem is formulated in place when the state is a mutable array. For an immutable state, e.g., an `SVector`, the out-of-place formulation is used irrespective of this option, and the step is allocation free if the dynamics is.
 
 # Notes
 The backward Euler method is a first-order implicit method that is unconditionally stable (A-stable), making it suitable for stiff problems. The method solves:
@@ -1261,7 +1268,7 @@ function coldyn_backeuler_oop(x::AbstractArray{T}, (integ, x0, u, p, t, Ts, args
 end
 
 function (integ::BackwardEuler)(x0::T, u, p, t, args...; Ts = integ.Ts, abstol=integ.abstol, return_retcode::Val=Val(false)) where T
-    problem = SciMLBase.remake(integ.nlproblem, u0=x0, p=(integ, x0, u, p, t, Ts, args...))
+    problem = _step_problem(_mutability(x0), integ.nlproblem, coldyn_backeuler_oop, x0, (integ, x0, u, p, t, Ts, args...))
     solution = solve(problem, integ.solver; abstol)
     if return_retcode isa Val{false} && !SciMLBase.successful_retcode(solution)
         @warn "Nonlinear solve failed to converge" solution.retcode maxlog=10

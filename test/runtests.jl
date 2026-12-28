@@ -408,6 +408,47 @@ end
         @test @inferred(SeeToDee._assemble_residual(SA[1.0, 2.0], SA[3.0, 4.0], Bool[false, true])) === SA[1.0, 4.0]
     end
 
+    @testset "implicit integrators with static state descriptors" begin
+        @info "Testing implicit integrators with static state descriptors"
+        # An in-place nonlinear problem with an SArray as initial guess is rejected by SciMLBase
+        ode(x, u, p, t) = SA[-x[1] + x[2]^2, -2x[2] + x[1]]
+        ode_res(dx, x, u, p, t) = ode(x, u, p, t) - dx
+        dae(x, u, p, t) = SA[-x[1] + x[2], x[2]^3 + x[2] - x[1]]
+        dae_res(dx, x, u, p, t) = SA[-x[1] + x[2] - dx[1], x[2]^3 + x[2] - x[1]]
+        step_allocations(integ::I, x) where I = @allocated integ(x, nothing, nothing, 0.0)
+        x = SA[2.0, 1.0]
+        for Integ in (SeeToDee.Trapezoidal, SeeToDee.BackwardEuler),
+                (f, f_res, x_inds, a_inds) in ((ode, ode_res, 1:2, 1:0), (dae, dae_res, 1:1, 2:2)),
+                scale_x in (nothing, SA[1.0, 3.0]),
+                residual in (false, true),
+                kwargs in ((;), (; inplace = true), (; inplace = false))
+            integ = Integ(residual ? f_res : f, 0.1, x_inds, a_inds, 0; abstol = 1e-12, scale_x, residual, kwargs...)
+            x1 = @inferred integ(x, nothing, nothing, 0.0)
+            @test x1 isa SVector{2, Float64}
+            @test x1 ≈ integ(Vector(x), nothing, nothing, 0.0) rtol = 1e-10
+            @test x1 ≈ integ(MVector(x), nothing, nothing, 0.0) rtol = 1e-10
+            step_allocations(integ, x)
+            @test step_allocations(integ, x) == 0
+        end
+        for Integ in (SeeToDee.Trapezoidal, SeeToDee.BackwardEuler)
+            # Single precision, matrix-valued state, dynamics returning a Vector, and differentiation
+            integ = Integ(ode, 0.1f0, 1:2, 1:0, 0; abstol = 1e-5)
+            @test integ(Float32.(x), nothing, nothing, 0f0) isa SVector{2, Float32}
+            decay = Integ((x, u, p, t) -> -x, 0.1, 4, 0, 0; abstol = 1e-12)
+            XS = SA[1.0 3.0; 2.0 4.0]
+            X1 = decay(XS, nothing, nothing, 0.0)
+            @test X1 isa SMatrix{2, 2, Float64}
+            @test X1 ≈ decay(Matrix(XS), nothing, nothing, 0.0) rtol = 1e-10
+            integ_static = Integ(ode, 0.1, 1:2, 1:0, 0; abstol = 1e-12)
+            integ_vector = Integ((args...) -> Vector(ode(args...)), 0.1, 1:2, 1:0, 0; abstol = 1e-12)
+            x1 = integ_vector(x, nothing, nothing, 0.0)
+            @test x1 isa SVector{2, Float64}
+            @test x1 ≈ integ_static(x, nothing, nothing, 0.0) rtol = 1e-10
+            step(x) = integ_static(x, nothing, nothing, 0.0)
+            @test ForwardDiff.jacobian(step, x) ≈ ForwardDiff.jacobian(step, Vector(x)) rtol = 1e-8
+        end
+    end
+
     @testset "initialize with static state descriptors" begin
         @info "Testing initialize with static state descriptors"
         # State descriptor [z; x] with the algebraic equation z^3 + z = x
