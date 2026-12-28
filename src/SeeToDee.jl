@@ -474,12 +474,12 @@ end
 
 ## Exponential RK methods ======================================================
 
-# Compute matrix φ-functions φ₀(Lh), φ₁(Lh), ..., φ_kmax(Lh) using the augmented matrix method, kmax ≥ 1.
-# Returns a tuple (φ₀(Lh), φ₁(Lh), ..., φ_kmax(Lh)) where:
+# Compute matrix φ-functions φ₀(Lh), φ₁(Lh), ..., φ_kmax(Lh) using the augmented matrix method.
+# Returns a vector [φ₀(Lh), φ₁(Lh), ..., φ_kmax(Lh)] where:
 #   φ₀(z) = exp(z)
 #   φₖ(z) = (φₖ₋₁(z) - I/(k-1)!) / z  for k ≥ 1
 # Uses the block upper-triangular augmented matrix whose exponential encodes all φ functions simultaneously.
-function _phi_functions(Lh::AbstractMatrix, ::Val{kmax}) where kmax
+function _phi_functions(Lh::AbstractMatrix, kmax::Int)
     n = size(Lh, 1)
     T = eltype(Lh)
     M = zeros(T, n * (kmax + 1), n * (kmax + 1))
@@ -492,76 +492,10 @@ function _phi_functions(Lh::AbstractMatrix, ::Val{kmax}) where kmax
         end
     end
     expM = exp(M)
-    ntuple(Val(kmax + 1)) do i
-        k = i - 1
-        φₖ = expM[1:n, k*n+1:(k+1)*n]
-        Lh isa SMatrix ? typeof(Lh)(φₖ) : φₖ
-    end
-end
-
-_value(x::Real) = x
-_value(x::ForwardDiff.Dual) = _value(ForwardDiff.value(x))
-
-# The number of terms in the series below is sufficient for these element types, and for dual numbers based on them
-_phi_series_eltype(::Type) = false
-_phi_series_eltype(::Type{<:Union{Float32,Float64}}) = true
-_phi_series_eltype(::Type{<:ForwardDiff.Dual{<:Any,T}}) where T = _phi_series_eltype(T)
-
-function _phi_functions(Lh::SMatrix{n,n,T}, k::Val) where {n,T}
-    _phi_series_eltype(T) ? _phi_functions_series(Lh, k, typeof(_value(zero(T)))) : @invoke _phi_functions(Lh::AbstractMatrix, k)
-end
-
-# Scaling and squaring of the φ-functions, without allocations for static matrices.
-# The squaring φₖ(2Z) = (φ₀(Z)φₖ(Z) + ∑ⱼ φⱼ(Z)/(k-j)!)/2ᵏ, j = 1, ..., k, see Skaflestad & Wright 2009, is expressed in
-# D = φ₀ - I = Zφ₁ instead of φ₀. The slow modes of a stiff matrix are otherwise lost in rounding when ‖Z‖ ≪ ‖Lh‖.
-function _phi_functions_series(Lh::SMatrix, ::Val{kmax}, ::Type{F}) where {kmax,F}
-    normL = maximum(sum(abs, _value.(Lh); dims = Val(1)))
-    isfinite(normL) || throw(ArgumentError("The matrix contains Infs or NaNs."))
-    θ = F(0.75) # The truncation error of the series is smaller than the rounding error for ‖Z‖ ≤ θ
-    s = normL > θ ? ceil(Int, log2(normL / θ)) : 0
-    Z = Lh * exp2(F(-s))
-    Id = one(Lh)
-
-    # φ_kmax(Z) = ∑ⱼ Zʲ/(j + kmax)!, evaluated as a polynomial in Z⁴
-    a = ntuple(j -> F(1 / factorial(j - 1 + kmax)), Val(16))
-    Z2 = Z * Z
-    Z3 = Z2 * Z
-    Z4 = Z2 * Z2
-    q(i) = a[i] * Id + a[i+1] * Z + a[i+2] * Z2 + a[i+3] * Z3
-    φ = q(1) + Z4 * (q(5) + Z4 * (q(9) + Z4 * q(13)))
-
-    φs = _lower_phi(Z, φ, Val(kmax), F)
-    D = Z * φs[1]
-    E = Id + D
-    for _ in 1:s
-        φs = _double_phi(D, φs, F)
-        D = 2D + D * D
-    end
-    Es = Id + D
-    # The error of I + D is relative to I. If φ₀ is small, repeated squaring of φ₀ has a smaller error
-    if s > 0 && maximum(abs ∘ _value, Es) < exp2(F(-s))
-        for _ in 1:s
-            E = E * E
-        end
-        Es = E
-    end
-    (Es, φs...)
-end
-
-# The functions φ₁(Z), ..., φₖ(Z) given φ = φₖ(Z), using φₖ₋₁(Z) = Zφₖ(Z) + I/(k-1)!
-_lower_phi(Z, φ, ::Val{1}, ::Type) = (φ,)
-function _lower_phi(Z, φ, ::Val{k}, ::Type{F}) where {k,F}
-    (_lower_phi(Z, Z * φ + F(1 / factorial(k - 1)) * one(Z), Val(k - 1), F)..., φ)
-end
-
-# The functions φ₁(2Z), ..., φₖ(2Z) given φ₁(Z), ..., φₖ(Z) and D = Zφ₁(Z)
-@inline function _double_phi(D, φs::NTuple{kmax,Any}, ::Type{F}) where {kmax,F}
-    ntuple(Val(kmax)) do k
-        S = D * φs[k] + 2φs[k] # The terms φₖ of φ₀φₖ and of the sum
-        for j in 1:k-1
-            S += F(1 / factorial(k - j)) * φs[j]
-        end
-        S * F(exp2(-k))
+    if Lh isa SMatrix
+        [typeof(Lh)(expM[1:n, k*n+1:(k+1)*n]) for k in 0:kmax]
+    else
+        [expM[1:n, k*n+1:(k+1)*n] for k in 0:kmax]
     end
 end
 
@@ -635,7 +569,7 @@ struct ETDRK2{F,LT,T,M} <: AbstractETDRK
 end
 
 function ETDRK2(N, L::AbstractMatrix, Ts; supersample::Integer = 1)
-    Lf, Ts_f, h, phis = _etdrk_precompute(L, Ts, supersample, Val(2))
+    Lf, Ts_f, h, phis = _etdrk_precompute(L, Ts, supersample, 2)
     ETDRK2(ETDRKCommon(N, Lf, Ts_f, supersample, h), phis[1], h .* phis[2], h .* phis[3])
 end
 
@@ -673,9 +607,9 @@ struct ETDRK3{F,LT,T,M} <: AbstractETDRK
 end
 
 function ETDRK3(N, L::AbstractMatrix, Ts; supersample::Integer = 1)
-    Lf, Ts_f, h, phis = _etdrk_precompute(L, Ts, supersample, Val(3))
+    Lf, Ts_f, h, phis = _etdrk_precompute(L, Ts, supersample, 3)
     E, φ₁, φ₂, φ₃ = phis
-    phis2 = _phi_functions(Lf * (h / 2), Val(1))
+    phis2 = _phi_functions(Lf * (h / 2), 1)
     E2, φ₁₂ = phis2
     ETDRK3(ETDRKCommon(N, Lf, Ts_f, supersample, h),
         E, E2,
@@ -721,9 +655,9 @@ struct ETDRK4{F,LT,T,M} <: AbstractETDRK
 end
 
 function ETDRK4(N, L::AbstractMatrix, Ts; supersample::Integer = 1)
-    Lf, Ts_f, h, phis = _etdrk_precompute(L, Ts, supersample, Val(3))
+    Lf, Ts_f, h, phis = _etdrk_precompute(L, Ts, supersample, 3)
     E, φ₁, φ₂, φ₃ = phis[1], phis[2], phis[3], phis[4]
-    phis2 = _phi_functions(Lf * (h / 2), Val(1))
+    phis2 = _phi_functions(Lf * (h / 2), 1)
     E2, φ₁₂ = phis2[1], phis2[2]
     ETDRK4(ETDRKCommon(N, Lf, Ts_f, supersample, h),
         E, E2,

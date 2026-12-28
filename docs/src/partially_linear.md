@@ -60,7 +60,7 @@ F.A*x + F.c + F.B*F.d(F.V'x) ≈ integ(x, u, nothing, 0.0)
 ```
 
 ## Constant and nominal terms in ``φ``
-[`SeeToDee.StrangSplitting`](@ref) integrates the term ``c`` exactly together with ``A``, while ``φ`` is integrated separately. If ``φ`` contains a large term that is nearly constant, the error of the response to this term may dominate the error of the method. Consider ``\dot x = -x/τ + b`` with constant ``b``. If ``b`` is part of ``φ``, the contribution of ``b`` to ``x(T_s)`` is ``T_s e^{-T_s/(2τ)} b``, while the exact contribution is ``τ (1 - e^{-T_s/τ}) b``. The relative error is
+[`SeeToDee.StrangSplitting`](@ref) evaluates ``c`` at the center of the sample interval and integrates this value exactly together with ``A``, while ``φ`` is integrated separately. If ``φ`` contains a large term that is nearly constant, the error of the response to this term may dominate the error of the method. Consider ``\dot x = -x/τ + b`` with constant ``b``. If ``b`` is part of ``φ``, the contribution of ``b`` to ``x(T_s)`` is ``T_s e^{-T_s/(2τ)} b``, while the exact contribution is ``τ (1 - e^{-T_s/τ}) b``. The relative error is
 ```math
 \frac{T_s/(2τ)}{\sinh(T_s/(2τ))} - 1 ≈ -\frac{1}{24}\left(\frac{T_s}{τ}\right)^2
 ```
@@ -88,9 +88,9 @@ end
 [`SeeToDee.ExponentialEuler`](@ref) integrates a constant ``φ`` exactly and does not have this error.
 
 ## Matrices that depend on inputs and parameters
-The matrices may be given as functions of `(u, p, t)`. The matrix exponential is then computed in each call, without allocations if the functions return static matrices. If the matrices depend only on parameters that are constant during a simulation, it is more efficient to evaluate them before the integrator is created.
+The matrices may be given as functions of `(u, p, t)`. The matrix exponential is then computed in each call, without allocations if the functions return static matrices with elements of type `Float32` or `Float64`. If the matrices depend only on parameters that are constant during a simulation, it is more efficient to evaluate them before the integrator is created.
 
-Differentiation with ForwardDiff with respect to parameters in ``A`` requires no additional packages if ``A`` is an `SMatrix`. For other matrix types, it requires a method of the matrix exponential for dual numbers, which is not part of this package. It can be defined using ExponentialUtilities.jl
+Differentiation with ForwardDiff with respect to parameters in ``A`` requires no additional packages if ``A`` is an `SMatrix` and the dual numbers are based on `Float32` or `Float64`. For other types, it requires a method of the matrix exponential for dual numbers, which is not part of this package. It can be defined using ExponentialUtilities.jl
 ```julia
 import LinearAlgebra, ForwardDiff, ExponentialUtilities
 LinearAlgebra.exp!(A::AbstractMatrix{<:ForwardDiff.Dual}) = ExponentialUtilities.exponential!(A)
@@ -109,6 +109,6 @@ integ_modes(x, u_damped, nothing, 0.0) ≈ integ_function(x, u_damped, nothing, 
 ```
 Any of the arguments `A`, `B`, `V`, `Bw` and `W` can be a tuple, and the arguments that are not tuples are common to all modes. The functions `φ` and `c` are common to all modes and receive `u, p, t`, a dependence on the mode is included in these functions. [`SeeToDee.partially_linear_form`](@ref) returns the coefficients of the active mode.
 
-All matrices in a tuple must have the same size. The directions ``V`` may thus be different in each mode, but their number is constant. If a mode has fewer nonlinear directions than the others, use the columns of ``V`` from another mode for the remaining directions, and let ``φ`` be independent of the corresponding elements of ``z`` in this mode. Columns of ``V`` that are zero or linearly dependent are accepted by the integrators, but not by algorithms that require linearly independent directions, such as state estimators that distribute sigma points along the directions.
+All matrices in a tuple must have the same size, and should have the same array type, e.g., `SMatrix`, since the integrator is otherwise not type stable. The directions ``V`` may thus be different in each mode, but their number is constant. If a mode has fewer nonlinear directions than the others, use the columns of ``V`` from another mode for the remaining directions, and let ``φ`` be independent of the corresponding elements of ``z`` in this mode. Columns of ``V`` that are zero or linearly dependent are accepted by the integrators, but not by algorithms that require linearly independent directions, such as state estimators that distribute sigma points along the directions.
 
 As for matrices given as functions, the mode is evaluated at the beginning of the sample interval by [`SeeToDee.ExponentialEuler`](@ref) and at its center by [`SeeToDee.StrangSplitting`](@ref), and is constant during the interval. Use a [`SeeToDee.SwitchingIntegrator`](@ref) to select between integrators based on the state ``x``; it does not have a partially linear form.

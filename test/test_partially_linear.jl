@@ -33,11 +33,9 @@ const kwargs = (; c, Bw, W)
     E, G = SeeToDee._exp_and_integral(SA[-1e8 0; 0 -1], 1.0)
     @test E ≈ SA[0 0; 0 exp(-1)] rtol = 1e-14
     @test G ≈ SA[1e-8 0; 0 1 - exp(-1)] rtol = 1e-14
-    # φ-functions of static matrices, compared with the method for general matrices
-    for M in (A, 100A - 50I, 0A, Float32.(A)), k in 1:3
-        Φ = @inferred SeeToDee._phi_functions(M, Val(k))
-        @test all(isapprox.(Φ, SeeToDee._phi_functions(Matrix(M), Val(k)); rtol = 1e4*eps(eltype(M))))
-    end
+    # A decaying mode is not affected by a faster mode
+    E, _ = @inferred SeeToDee._exp_and_integral(SA_F32[-1e9 0; 0 -20], 1f0)
+    @test E ≈ zero(E) atol = 10eps(Float32)
 end
 
 @testset "order of convergence" begin

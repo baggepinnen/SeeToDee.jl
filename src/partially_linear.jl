@@ -32,7 +32,7 @@ _float_matrix(M::AbstractMatrix) = float.(M)
 _float_matrix(::Tuple) = throw(ArgumentError("A tuple must contain one matrix per mode."))
 function _float_matrix(Ms::Tuple{AbstractMatrix, Vararg{AbstractMatrix}})
     allequal(map(size, Ms)) || throw(ArgumentError("The matrices of all modes must have the same size, got sizes $(join(map(size, Ms), ", ")). If the modes have different numbers of nonlinear directions, extend V with columns from another mode, and let φ be independent of the corresponding elements of z."))
-    _convert_eltype(float(promote_type(map(eltype, Ms)...)), Ms) # The same type for all modes, for type stability
+    _convert_eltype(float(promote_type(map(eltype, Ms)...)), Ms) # The same element type for all modes
 end
 _convert_eltype(::Type{T}, Ms) where T = map(M -> T.(M), Ms)
 
@@ -67,8 +67,43 @@ end
 
 # exp(A*h) and the integral of exp(A*s) from 0 to h
 function _exp_and_integral(A, h)
-    E, φ₁ = _phi_functions(A * h, Val(1))
+    E, φ₁ = _phi_functions(A * h, 1)
     E, h * φ₁
+end
+
+# Element types for which the number of terms in the series below is sufficient, including first and second derivatives
+const _SeriesFloat = Union{Float32, Float64}
+const _SeriesDual = ForwardDiff.Dual{<:Any, <:_SeriesFloat}
+const _SeriesEltype = Union{_SeriesFloat, _SeriesDual, ForwardDiff.Dual{<:Any, <:_SeriesDual}}
+const _φ₁_coefficients = 1 ./ factorial.(SVector{16,Int64}(1:16))
+
+_value(x) = x
+_value(x::ForwardDiff.Dual) = _value(ForwardDiff.value(x))
+
+# Scaling and squaring without allocations. With D(Z) = exp(Z) - I = Zφ₁(Z), the squaring is φ₁(2Z) = φ₁ + Dφ₁/2 and
+# D(2Z) = 2D + D². The use of D instead of exp(Z) retains the slow modes of a stiff matrix, which are otherwise lost in
+# rounding if ‖Z‖ ≪ ‖Ah‖. The rounding error of the exponential I + D is relative to I, not to the exponential.
+function _exp_and_integral(A::SMatrix{n,n,<:_SeriesEltype}, h::_SeriesEltype) where n
+    Ah = A * h
+    normAh = maximum(sum(abs, _value.(Ah); dims = Val(1)))
+    isfinite(normAh) || throw(ArgumentError("The norm of A*h is not finite."))
+    θ = 0.75 # The truncation error of the series is smaller than the rounding error for ‖Z‖ ≤ θ
+    s = normAh > θ ? ceil(Int, log2(normAh / θ)) : 0
+    Z = Ah * exp2(oftype(normAh, -s))
+
+    # φ₁(Z) = ∑ⱼ Zʲ/(j + 1)!, evaluated as a polynomial in Z⁴
+    a = SVector{16,typeof(normAh)}(_φ₁_coefficients)
+    Z2 = Z * Z
+    Z3 = Z2 * Z
+    Z4 = Z2 * Z2
+    q(i) = a[i] * I + a[i+1] * Z + a[i+2] * Z2 + a[i+3] * Z3
+    φ₁ = q(1) + Z4 * (q(5) + Z4 * (q(9) + Z4 * q(13)))
+    D = Z * φ₁
+    for _ in 1:s
+        φ₁ += D * φ₁ / 2
+        D = 2D + D * D
+    end
+    I + D, h * φ₁
 end
 
 # Coefficients of x⁺ = A x + Gc c + Bw w + B d(V'x + W'w + Ge c), M = V'B in the coordinates of the model
@@ -135,7 +170,7 @@ i.e., the state enters the nonlinear function ``φ`` through ``V^T x`` only. The
 The discrete-time dynamics depend nonlinearly on the state through a vector of the same dimension as ``V^T x``, see [`partially_linear_form`](@ref). Runge-Kutta methods with more than one stage do not have this property in general.
 
 # Constant and nominal terms
-Terms in ``φ`` that do not depend on ``V^T x``, and nominal values of terms that vary little, should be included in `c`, which is integrated exactly together with the linear part and may depend on `u, p, t`. The relative error of the response to a constant term in ``φ`` that affects a mode of ``A`` with time constant ``τ`` is approximately ``-(T_s/τ)^2/24``.
+Terms in ``φ`` that do not depend on ``V^T x``, and nominal values of terms that vary little, should be included in `c`, which may depend on `u, p, t`. The value of `c` at the center of the interval is integrated exactly together with the linear part. The relative error of the response to a constant term in ``φ`` that affects a mode of ``A`` with time constant ``τ`` is approximately ``-(T_s/τ)^2/24``.
 
 # Arguments
 - `φ`: The nonlinear function `φ(z, u, p, t)` that returns a vector.
@@ -146,11 +181,11 @@ Terms in ``φ`` that do not depend on ``V^T x``, and nominal values of terms tha
 \\dot{x} = A x + c(u, p, t) + B_w w + B φ(V^T x + W^T w, u, p, t)
 ```
   In this case, the discrete-time dynamics are called as `f_discrete(x, u, p, t, w)`.
-- `mode`: A function `mode(u, p, t)` that returns the integer index of the active mode, for dynamics where the matrices take a finite number of different values. One or several of `A`, `B`, `V`, `Bw` and `W` are then tuples with one matrix per mode, while the remaining matrices are common to all modes. The discretization of the linear part is computed for each mode when the integrator is created. The matrices in a tuple must have the same size, the directions `V` may thus differ between the modes but not their number. The mode is constant during the sample interval.
+- `mode`: A function `mode(u, p, t)` that returns the integer index of the active mode, for dynamics where the matrices take a finite number of different values. One or several of `A`, `B`, `V`, `Bw` and `W` are then tuples with one matrix per mode, while the remaining matrices are common to all modes. The discretization of the linear part is computed for each mode when the integrator is created. The matrices in a tuple must have the same size, and should have the same array type since the integrator is otherwise not type stable. The directions `V` may thus differ between the modes but not their number. The mode is constant during the sample interval.
 
 The inputs `u` and `w` are assumed constant during the sample interval. Functions of time are evaluated at the center of the interval, and assumed constant during the interval.
 
-If all arrays, including those returned by functions, are of type `SArray`, this integrator is allocation free.
+If all arrays, including those returned by functions, are of type `SArray`, and all matrices are constant or have elements of type `Float32` or `Float64`, this integrator is allocation free.
 
 # Example
 A mass-spring system with nonlinear friction
