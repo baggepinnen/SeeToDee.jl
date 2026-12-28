@@ -1,5 +1,8 @@
 module PartiallyLinearTests # Separate namespace, since the file defines constants
 using SeeToDee, StaticArrays, LinearAlgebra, ForwardDiff, Test, JET
+import ExponentialUtilities
+# Required for derivatives with respect to parameters in A, see the documentation
+LinearAlgebra.exp!(A::AbstractMatrix{<:ForwardDiff.Dual}) = ExponentialUtilities.exponential!(A)
 import SeeToDee: ExponentialEuler, StrangSplitting, partially_linear_form
 
 # Two masses with a cubic spring and friction, position and velocity. The input enters linearly, and in the friction
@@ -111,8 +114,10 @@ end
 
 @testset "derivatives, type inference and allocations" begin
     for method in (ExponentialEuler, StrangSplitting)
-        g(q) = method((z, u, p, t) -> q*φ(z, u, p, t), A, q*B, V*(1 + q), 0.1)(x, u, nothing, t)
-        @test ForwardDiff.derivative(g, 1.0) ≈ (g(1 + 1e-6) - g(1 - 1e-6))/2e-6 rtol = 1e-7
+        for (M, conv) in ((A, identity), (Matrix(A), Matrix))
+            g(q) = method((z, u, p, t) -> q*φ(z, u, p, t), q*M, conv(q*B), conv(V)*(1 + q), 0.1)(x, u, nothing, t)
+            @test ForwardDiff.derivative(g, 1.0) ≈ (g(1 + 1e-6) - g(1 - 1e-6))/2e-6 rtol = 1e-7
+        end
         # V'B is zero, but not its derivative
         g0(q) = method(φ, A, SA[0.0; 0; -1; 0;;]*SA[1.0 0], SA[1.0 0; 0 1; q 0; 0 0], 0.1)(x, u, nothing, t)
         @test ForwardDiff.derivative(g0, 0.0) ≈ (g0(1e-6) - g0(-1e-6))/2e-6 rtol = 1e-7
