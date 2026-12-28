@@ -138,6 +138,25 @@ end
     end
 end
 
+@testset "modes" begin
+    As, Vs = (A, 2A, 0A), (V, 2V, V[:, SA[2, 1]])
+    mode(u, p, t) = t > 0.5 ? 3 : u[1] > 0 ? 1 : 2
+    allocated(i, x, u, t, w) = @allocated i(x, u, nothing, t, w)
+    for method in (ExponentialEuler, StrangSplitting)
+        integ = method(φ, As, B, Vs, 0.1; kwargs..., mode)
+        ref = method(φ, (u, p, t) -> As[mode(u, p, t)], B, (u, p, t) -> Vs[mode(u, p, t)], 0.1; kwargs...)
+        for (u, t) in ((u, t), (-u, t), (u, 0.48), (u, 0.6)), Ts in (0.1, 0.05)
+            @test @inferred(integ(x, u, nothing, t, w; Ts)) ≈ ref(x, u, nothing, t, w; Ts)
+            @test partially_linear_form(integ, u, nothing, t; Ts).V ≈ partially_linear_form(ref, u, nothing, t; Ts).V
+        end
+        allocated(integ, x, u, t, w)
+        @test allocated(integ, x, u, t, w) == 0
+        @test_throws ArgumentError method(φ, As, B, V, 0.1)
+        @test_throws ArgumentError method(φ, As, B, (V, V), 0.1; mode)
+        @test_throws ArgumentError method(φ, As, B, (V, V, V[:, SA[1]]), 0.1; mode)
+    end
+end
+
 @testset "integers" begin
     for method in (ExponentialEuler, StrangSplitting)
         cube(z, u, p, t) = z.^3

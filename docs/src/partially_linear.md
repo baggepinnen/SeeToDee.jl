@@ -68,3 +68,19 @@ import LinearAlgebra, ForwardDiff, ExponentialUtilities
 LinearAlgebra.exp!(A::AbstractMatrix{<:ForwardDiff.Dual}) = ExponentialUtilities.exponential!(A)
 ```
 or by enabling the forward rule for `exp` in ChainRules.jl with ForwardDiffChainRules.jl.
+
+## Matrices with a finite number of values
+If the matrices take a finite number of different values, e.g., a time constant that depends on an on/off signal, the matrix exponentials can be computed once for each value when the integrator is created. Provide a tuple with one matrix per mode, and a function `mode(u, p, t)` that returns the index of the active mode:
+```@example partially_linear
+A_damped = A - Diagonal(SA[0, 0, 1.0, 1.0])
+mode(u, p, t) = u[2] > 0.5 ? 2 : 1 # The second input activates the damper
+integ_modes = SeeToDee.StrangSplitting(φ, (A, A_damped), B, V, Ts; c, mode)
+integ_function = SeeToDee.StrangSplitting(φ, (u, p, t) -> (A, A_damped)[mode(u, p, t)], B, V, Ts; c)
+u_damped = SA[1.0, 1.0]
+integ_modes(x, u_damped, nothing, 0.0) ≈ integ_function(x, u_damped, nothing, 0.0)
+```
+Any of the arguments `A`, `B`, `V`, `Bw` and `W` can be a tuple, and the arguments that are not tuples are common to all modes. The functions `φ` and `c` are common to all modes and receive `u, p, t`, a dependence on the mode is included in these functions. [`SeeToDee.partially_linear_form`](@ref) returns the coefficients of the active mode.
+
+All matrices in a tuple must have the same size. The directions ``V`` may thus be different in each mode, but their number is constant. If a mode has fewer nonlinear directions than the others, use the columns of ``V`` from another mode for the remaining directions, and let ``φ`` be independent of the corresponding elements of ``z`` in this mode. Columns of ``V`` that are zero or linearly dependent are accepted by the integrators, but not by algorithms that require linearly independent directions, such as state estimators that distribute sigma points along the directions.
+
+As for matrices given as functions, the mode is evaluated at the beginning of the sample interval by [`SeeToDee.ExponentialEuler`](@ref) and at its center by [`SeeToDee.StrangSplitting`](@ref), and is constant during the interval. Use a [`SeeToDee.SwitchingIntegrator`](@ref) to select between integrators based on the state ``x``; it does not have a partially linear form.
