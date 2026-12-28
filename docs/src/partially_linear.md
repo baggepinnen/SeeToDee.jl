@@ -17,7 +17,7 @@ This is useful in algorithms where the computational cost, or the accuracy, depe
 | [`SeeToDee.ExponentialEuler`](@ref) | 1 | ``V^T`` |
 | [`SeeToDee.StrangSplitting`](@ref) | 2 | ``V^T \exp(A T_s/2)`` |
 
-[`SeeToDee.ForwardEuler`](@ref) also preserves the structure, with ``\bar V = V``. Methods with several stages, such as [`SeeToDee.Rk4`](@ref) and [`SeeToDee.ETDRK4`](@ref), do not: each stage evaluates ``φ`` for a different linear combination of the state variables, and the nonlinear part thus depends on more than ``V^T x``. The same applies if several steps are taken per sample interval, e.g., using [`SeeToDee.SuperSampler`](@ref).
+[`SeeToDee.ForwardEuler`](@ref) also preserves the structure, with ``\bar V = V``. Methods with several stages, such as [`SeeToDee.Rk4`](@ref) and [`SeeToDee.ETDRK4`](@ref), do not in general: each stage evaluates ``φ`` for a different linear combination of the state variables, and the nonlinear part thus depends on more than ``V^T x``. The same applies if several steps are taken per sample interval, e.g., using [`SeeToDee.SuperSampler`](@ref).
 
 ## Example
 Two masses connected by a nonlinear spring, where one of the masses is subject to friction. The state consists of the two positions and the two velocities, and the nonlinear forces depend on the relative position and on one velocity.

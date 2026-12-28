@@ -14,16 +14,22 @@ struct PartiallyLinearODE{F,AT,BT,VT,CT,BWT,WT}
 end
 
 function PartiallyLinearODE(φ, A, B, V; c = nothing, Bw = nothing, W = nothing)
-    model = PartiallyLinearODE(φ, A, B, V, c, Bw, W)
-    _is_constant(model) && _check_sizes(A, B, V, Bw, W)
+    model = PartiallyLinearODE(φ, map(_float_matrix, (A, B, V))..., c, map(_float_matrix, (Bw, W))...)
+    _is_constant(model) && _check_sizes(model.A, model.B, model.V, model.Bw, model.W)
     model
 end
+
+# Floating-point matrix. The product of an adjoint vector and a vector is a number and not a vector
+_float_matrix(M) = M
+_float_matrix(M::AbstractMatrix) = float.(M)
+_float_matrix(M::Union{Adjoint{<:Any,<:AbstractVector}, Transpose{<:Any,<:AbstractVector}}) = float.(collect(M))
+_float_matrix(M::Union{Adjoint{<:Any,<:StaticVector{N}}, Transpose{<:Any,<:StaticVector{N}}}) where N = float.(SMatrix{1,N}(M))
 
 _is_constant(M) = M isa Union{Nothing, AbstractMatrix}
 _is_constant(m::PartiallyLinearODE) = _is_constant(m.A) && _is_constant(m.B) && _is_constant(m.V) && _is_constant(m.Bw) && _is_constant(m.W)
 
 _evaluate(M::Union{Nothing, AbstractArray}, u, p, t) = M
-_evaluate(M, u, p, t) = M(u, p, t)
+_evaluate(M, u, p, t) = _float_matrix(M(u, p, t))
 
 function _check_sizes(A, B, V, Bw, W)
     nx = size(A, 1)
@@ -38,6 +44,8 @@ end
 
 # exp(A*h) and the integral of exp(A*s) from 0 to h, by scaling, truncated Taylor series and doubling
 # Supports static arrays and numeric types for which no matrix exponential is available, e.g., ForwardDiff.Dual
+# P = exp(A*h) - I is used in the doubling, since the contribution of slow modes to exp(A*h) is lost in the rounding errors if
+# the scaling is determined by modes that are much faster
 function _exp_and_integral(A::AbstractMatrix, h)
     Ah = A * h
     n = maximum(sum(abs, Ah; dims = 1))
@@ -45,9 +53,10 @@ function _exp_and_integral(A::AbstractMatrix, h)
     doublings = 0
     while n > 1/2
         n /= 2
+        Ah = Ah / 2
+        h = h / 2
         doublings += 1
     end
-    Ah = Ah / 2^doublings
     term = one(Ah)
     S = term
     tol = eps(float(typeof(ForwardDiff.value(n))))
@@ -59,13 +68,13 @@ function _exp_and_integral(A::AbstractMatrix, h)
         bound /= 2(k + 1)
         k += 1
     end
-    G = S * (h / 2^doublings)
-    E = one(Ah) + Ah * S
+    G = S * h
+    P = Ah * S
     for _ in 1:doublings
-        G = G + E * G
-        E = E * E
+        G = 2G + P * G
+        P = 2P + P * P
     end
-    E, G
+    one(P) + P, G
 end
 
 _mul(A, B) = A * B
@@ -89,7 +98,7 @@ end
 
 function _coefficients(integ, Ts, u, p, t)
     integ.coefficients === nothing && return _discretize(integ, Ts, u, p, t)
-    Ts == integ.Ts ? integ.coefficients : _discretize(integ, Ts, u, p, t)
+    Ts === integ.Ts ? integ.coefficients : _discretize(integ, Ts, u, p, t)
 end
 
 """
@@ -129,9 +138,9 @@ The dynamics are assumed to have the form
 ```math
 \\dot{x} = A x + c(u, p, t) + B φ(V^T x, u, p, t)
 ```
-i.e., the state enters the nonlinear function ``φ`` through ``V^T x`` only. The linear part is integrated exactly over half the sample interval, before and after the integration of ``\\dot{x} = B φ(V^T x, u, p, t)`` over the full interval. The latter is an ODE of the same dimension as ``z = V^T x``, ``\\dot{z} = V^T B φ(z, u, p, t)``, and is integrated using `nonlinear_steps` steps of a 4th order Runge-Kutta method. If ``V^T B = 0``, e.g., for a force that depends only on the position, ``z`` is constant and the integration is exact.
+i.e., the state enters the nonlinear function ``φ`` through ``V^T x`` only. The linear part is integrated exactly over half the sample interval, before and after the integration of ``\\dot{x} = B φ(V^T x, u, p, t)`` over the full interval. The latter is an ODE of the same dimension as ``z = V^T x``, ``\\dot{z} = V^T B φ(z, u, p, t)``, and is integrated using `nonlinear_steps` steps of a 4th order Runge-Kutta method. If ``V^T B = 0``, e.g., for a force that depends only on the position, ``z`` is constant and the integration is exact, apart from the treatment of an explicit dependence on time, see below.
 
-The discrete-time dynamics depend nonlinearly on the state through a vector of the same dimension as ``V^T x``, see [`partially_linear_form`](@ref). Runge-Kutta methods with more than one stage do not have this property.
+The discrete-time dynamics depend nonlinearly on the state through a vector of the same dimension as ``V^T x``, see [`partially_linear_form`](@ref). Runge-Kutta methods with more than one stage do not have this property in general.
 
 # Arguments
 - `φ`: The nonlinear function `φ(z, u, p, t)` that returns a vector.
@@ -143,9 +152,9 @@ The discrete-time dynamics depend nonlinearly on the state through a vector of t
 ```
   In this case, the discrete-time dynamics are called as `f_discrete(x, u, p, t, w)`.
 
-The inputs `u` and `w` are assumed constant during the sample interval. Functions of time are evaluated at the center of the interval.
+The inputs `u` and `w` are assumed constant during the sample interval. Functions of time are evaluated at the center of the interval, and assumed constant during the interval.
 
-If called with StaticArrays, this integrator is allocation free.
+If all arrays, including those returned by functions, are of type `SArray`, this integrator is allocation free.
 
 # Example
 A mass-spring system with nonlinear friction
@@ -193,8 +202,11 @@ function _nonlinear_step(integ::StrangSplitting, M, φ::F, z, h) where F
     hs = h / integ.nonlinear_steps
     d = zero(hs * k1)
     for i in 1:integ.nonlinear_steps
-        zi = z + M * d
-        i == 1 || (k1 = φ(zi))
+        zi = z
+        if i > 1
+            zi = z + M * d
+            k1 = φ(zi)
+        end
         k2 = φ(zi + hs / 2 * (M * k1))
         k3 = φ(zi + hs / 2 * (M * k2))
         k4 = φ(zi + hs * (M * k3))
@@ -226,7 +238,7 @@ Return the coefficients of the discrete-time dynamics represented by the integra
 ```math
 x^+ = A x + c + B_w w + B d(V^T x + W^T w)
 ```
-for the given values of `u, p, t`. Apart from rounding errors, this is equal to `integ(x, u, p, t, w)`. The matrices and the function `d` refer to the discrete-time dynamics and are different from the arguments of the integrator with the same names, but `V` has the same size. `c`, `Bw` and `W` are `nothing` if the corresponding term is zero for all inputs.
+for the given values of `u, p, t`. Apart from rounding errors, this is equal to `integ(x, u, p, t, w)`. The matrices and the function `d` refer to the discrete-time dynamics and are different from the arguments of the integrator with the same names, but `V` has the same size. `c`, `Bw` and `W` are `nothing` if the corresponding term is absent.
 
 The form is useful for algorithms that make use of the structure of the dynamics, such as state estimators that propagate the uncertainty exactly through the linear part.
 """

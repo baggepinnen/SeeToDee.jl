@@ -29,11 +29,24 @@ const kwargs = (; c, Bw, W)
     Eb = SeeToDee._exp_and_integral(big.(Matrix(A)), big(0.1))[1]
     @test Eb*SeeToDee._exp_and_integral(big.(Matrix(A)), big(-0.1))[1] ≈ I rtol = 1e-70
     @test_throws ArgumentError SeeToDee._exp_and_integral(A, Inf)
+    # Time constants of different magnitude, and a large norm
+    E, G = SeeToDee._exp_and_integral(SA[-1f8 0; 0 -1], 1f0)
+    @test E ≈ SA[0 0; 0 exp(-1f0)]
+    @test G ≈ SA[1f-8 0; 0 1 - exp(-1f0)]
+    @test all(isapprox.(SeeToDee._exp_and_integral([-1e19;;], 1.0), ([0.0;;], [1e-19;;]); atol = 1e-30))
+    @test all(isapprox.(SeeToDee._exp_and_integral(Float16[-30000;;], Float16(1)), (Float16[0;;], Float16[1/30000;;]); atol = 1e-6))
 end
 
 @testset "order of convergence" begin
     for (method, order) in ((ExponentialEuler, 1), (StrangSplitting, 2)), args in ((), (w,))
         error(h) = norm(method(φ, A, B, V, h; kwargs...)(x, u, nothing, t, args...) - SeeToDee.Rk4(f, h; supersample = 100)(x, u, nothing, t, args...))
+        @test log2(error(0.01)/error(0.005)) ≈ order + 1 atol = 0.1
+    end
+    # Matrices that depend on time
+    varying(M) = (u, p, t) -> (1 + sin(2t))*M
+    fv(x, u, p, t) = (1 + sin(2t))*(A*x + Bw*w + B*φ((1 + sin(2t))*V'x + W'w, u, p, t)) + c(u, p, t)
+    for (method, order) in ((ExponentialEuler, 1), (StrangSplitting, 2))
+        error(h) = norm(method(φ, varying(A), varying(B), varying(V), h; c, Bw = varying(Bw), W)(x, u, nothing, t, w) - SeeToDee.Rk4(fv, h; supersample = 100)(x, u, nothing, t))
         @test log2(error(0.01)/error(0.005)) ≈ order + 1 atol = 0.1
     end
 end
@@ -119,6 +132,21 @@ end
             allocated(i, x, u, t, w)
             @test allocated(i, x, u, t, w) == 0
         end
+    end
+end
+
+@testset "integers, adjoint vectors and derivatives with respect to Ts" begin
+    for method in (ExponentialEuler, StrangSplitting)
+        cube(z, u, p, t) = z.^3
+        ref = method(cube, [0.0;;], [16.0;;], [16.0;;], 1/256; W = [16.0;;])
+        @test method(cube, Int8[0;;], Int8[16;;], Int8[16;;], 1/256; W = Int8[16;;])([1.0], u, nothing, 0, Int8[1]) ≈ ref([1.0], u, nothing, 0, [1.0])
+        for col in (x -> [x], x -> SA[x])
+            integ = method(cube, col(-1.0)', col(1.0)', col(1.0)', 0.1; Bw = col(1.0)', W = col(1.0)')
+            @test integ(col(1.0), u, nothing, 0, col(1.0)) ≈ method(cube, [-1.0;;], [1.0;;], [1.0;;], 0.1; Bw = [1.0;;], W = [1.0;;])([1.0], u, nothing, 0, [1.0])
+        end
+        integ = method(φ, A, B, V, 0.1; c)
+        step(h) = integ(x, u, nothing, 0.0; Ts = h)
+        @test ForwardDiff.derivative(step, 0.1) ≈ (step(0.1 + 1e-6) - step(0.1 - 1e-6))/2e-6 rtol = 1e-7
     end
 end
 
