@@ -16,6 +16,8 @@ SeeToDee.RKC2
 SeeToDee.ETDRK2
 SeeToDee.ETDRK3
 SeeToDee.ETDRK4
+SeeToDee.ExponentialEuler
+SeeToDee.StrangSplitting
 SeeToDee.SimpleColloc
 SeeToDee.Trapezoidal
 SeeToDee.BackwardEuler
@@ -27,4 +29,5 @@ SeeToDee.SwitchingIntegrator
 ```@docs
 SeeToDee.linearize
 SeeToDee.initialize
+SeeToDee.partially_linear_form
 ```

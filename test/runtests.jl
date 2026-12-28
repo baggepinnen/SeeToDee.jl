@@ -344,6 +344,11 @@ end
         # @btime $disc_etdrk4($x0, $u0, 0, 0.0) # 57.383 ns (0 allocations: 0 bytes)
     end
 
+    @testset "partially linear dynamics" begin
+        @info "Testing partially linear dynamics"
+        include("test_partially_linear.jl")
+    end
+
     @testset "SimpleColloc with algebraic variables not last" begin
         @info "Testing SimpleColloc with algebraic variables not last"
         # The same semi-explicit DAE with the state descriptor ordered as [x; z] and as [z; x]

@@ -4,6 +4,11 @@ function timedynamics(x, u, p, t)
     SA[cos(t) + 1/(t+1)]
 end
 
+# The same dynamics, divided between the two functions of the partially linear form
+half_c(u, p, t) = timedynamics(0, u, p, t)/2
+half_φ(z, u, p, t) = timedynamics(z, u, p, t)/2
+zero1, one1 = SA[0.0;;], SA[1.0;;]
+
 Ts = 0.02
 integrators = [
     SeeToDee.ForwardEuler(timedynamics, Ts; supersample=3)
@@ -14,6 +19,8 @@ integrators = [
     SeeToDee.Trapezoidal(timedynamics, Ts, 1, 0, 0; abstol=1e-10)
     SeeToDee.RKC2(timedynamics, Ts; supersample=3)
     SeeToDee.SuperSampler(SeeToDee.BackwardEuler(timedynamics, Ts, 1, 0, 0; abstol=1e-10), 3)
+    SeeToDee.SuperSampler(SeeToDee.ExponentialEuler(half_φ, zero1, one1, one1, Ts; c=half_c), 3)
+    SeeToDee.SuperSampler(SeeToDee.StrangSplitting(half_φ, zero1, one1, one1, Ts; c=half_c), 3)
 ]
 
 
@@ -40,6 +47,8 @@ mse = sum.(abs2, errors)
 @test mse[6] <= 1.732582431712323e-8 * 1.01
 @test mse[7] <= 1.4638806535776506e-10 * 1.01
 @test mse[8] <= 0.005585246945595866 * 1.01
+@test mse[9] ≈ mse[1] # Without linear dynamics, the method is equal to ForwardEuler
+@test mse[10] ≈ mse[2]/4 rtol=1e-2 # The midpoint rule, the error of which is half that of the trapezoidal rule used by Heun
 
 
 # using Plots
