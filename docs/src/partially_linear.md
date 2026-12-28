@@ -59,6 +59,34 @@ F = SeeToDee.partially_linear_form(integ, u, nothing, 0.0)
 F.A*x + F.c + F.B*F.d(F.V'x) ≈ integ(x, u, nothing, 0.0)
 ```
 
+## Constant and nominal terms in ``φ``
+[`SeeToDee.StrangSplitting`](@ref) integrates the term ``c`` exactly together with ``A``, while ``φ`` is integrated separately. If ``φ`` contains a large term that is nearly constant, the error of the response to this term may dominate the error of the method. Consider ``\dot x = -x/τ + b`` with constant ``b``. If ``b`` is part of ``φ``, the contribution of ``b`` to ``x(T_s)`` is ``T_s e^{-T_s/(2τ)} b``, while the exact contribution is ``τ (1 - e^{-T_s/τ}) b``. The relative error is
+```math
+\frac{T_s/(2τ)}{\sinh(T_s/(2τ))} - 1 ≈ -\frac{1}{24}\left(\frac{T_s}{τ}\right)^2
+```
+The error is zero if ``b`` is part of ``c``. It is therefore recommended to include constant and nominal parts of ``φ`` in ``c``. These may depend on `u, p, t`, but not on ``x``. This changes neither the model nor the directions ``V``.
+
+In the following example, a first-order system is driven by a nonlinear function with small variation around the nominal value ``1/τ``
+```@example partially_linear
+τ = 90.0
+A1, B1, V1 = SA[-1/τ 0; 0 -0.01], SA[1.0; 0;;], SA[0.0; 1;;]
+φ_complete(z, u, p, t)  = SA[(1 + 0.01sin(z[1]))/τ]
+φ_deviation(z, u, p, t) = SA[0.01sin(z[1])/τ]
+c_nominal(u, p, t) = SA[1/τ, 0]
+x0 = SA[0.0, 1.0]
+map((60.0, 30.0, 15.0)) do Ts
+    exact = SeeToDee.Rk4((x, u, p, t) -> A1*x + B1*φ_complete(V1'x, u, p, t), Ts; supersample = 1000)(x0, nothing, nothing, 0.0)
+    relative_error(method) = method(x0, nothing, nothing, 0.0)[1]/exact[1] - 1
+    (;
+        approximation = -(Ts/τ)^2/24,
+        nominal_value_in_φ = relative_error(SeeToDee.StrangSplitting(φ_complete, A1, B1, V1, Ts)),
+        nominal_value_in_c = relative_error(SeeToDee.StrangSplitting(φ_deviation, A1, B1, V1, Ts; c = c_nominal)),
+        exponential_euler = relative_error(SeeToDee.ExponentialEuler(φ_complete, A1, B1, V1, Ts)),
+    )
+end
+```
+[`SeeToDee.ExponentialEuler`](@ref) integrates a constant ``φ`` exactly and does not have this error.
+
 ## Matrices that depend on inputs and parameters
 The matrices may be given as functions of `(u, p, t)`. The matrix exponential is then computed in each call, without allocations if the functions return static matrices. If the matrices depend only on parameters that are constant during a simulation, it is more efficient to evaluate them before the integrator is created.
 

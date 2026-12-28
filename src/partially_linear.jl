@@ -134,6 +134,9 @@ i.e., the state enters the nonlinear function ``φ`` through ``V^T x`` only. The
 
 The discrete-time dynamics depend nonlinearly on the state through a vector of the same dimension as ``V^T x``, see [`partially_linear_form`](@ref). Runge-Kutta methods with more than one stage do not have this property in general.
 
+# Constant and nominal terms
+Terms in ``φ`` that do not depend on ``V^T x``, and nominal values of terms that vary little, should be included in `c`, which is integrated exactly together with the linear part and may depend on `u, p, t`. The relative error of the response to a constant term in ``φ`` that affects a mode of ``A`` with time constant ``τ`` is approximately ``-(T_s/τ)^2/24``.
+
 # Arguments
 - `φ`: The nonlinear function `φ(z, u, p, t)` that returns a vector.
 - `A`, `B`, `V`: Matrices of size `nx × nx`, `nx × nφ` and `nx × nz`, or functions `(u, p, t)` that return such matrices. If any of the matrices (including `Bw` and `W`) is given as a function, the discretization of the linear part is recomputed in each call, otherwise it is computed once when the integrator is created. A matrix can also be given as a tuple with one matrix per mode, see `mode`.
