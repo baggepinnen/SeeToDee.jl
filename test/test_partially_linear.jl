@@ -1,7 +1,7 @@
 module PartiallyLinearTests # Separate namespace, since the file defines constants
 using SeeToDee, StaticArrays, LinearAlgebra, ForwardDiff, Test, JET
 import ExponentialUtilities
-# Required for derivatives with respect to parameters in A, see the documentation
+# Required for derivatives with respect to parameters in A if A is not an SMatrix, see the documentation
 LinearAlgebra.exp!(A::AbstractMatrix{<:ForwardDiff.Dual}) = ExponentialUtilities.exponential!(A)
 import SeeToDee: ExponentialEuler, StrangSplitting, partially_linear_form
 
@@ -31,8 +31,11 @@ const kwargs = (; c, Bw, W)
     end
     # Time constants of different magnitude
     E, G = SeeToDee._exp_and_integral(SA[-1e8 0; 0 -1], 1.0)
-    @test E ≈ SA[0 0; 0 exp(-1)] rtol = 1e-6
-    @test G ≈ SA[1e-8 0; 0 1 - exp(-1)] rtol = 1e-6
+    @test E ≈ SA[0 0; 0 exp(-1)] rtol = 1e-14
+    @test G ≈ SA[1e-8 0; 0 1 - exp(-1)] rtol = 1e-14
+    # A decaying mode is not affected by a faster mode
+    E, _ = @inferred SeeToDee._exp_and_integral(SA_F32[-1e9 0; 0 -20], 1f0)
+    @test E ≈ zero(E) atol = 10eps(Float32)
 end
 
 @testset "order of convergence" begin
@@ -122,14 +125,33 @@ end
         g0(q) = method(φ, A, SA[0.0; 0; -1; 0;;]*SA[1.0 0], SA[1.0 0; 0 1; q 0; 0 0], 0.1)(x, u, nothing, t)
         @test ForwardDiff.derivative(g0, 0.0) ≈ (g0(1e-6) - g0(-1e-6))/2e-6 rtol = 1e-7
         integ = method(φ, A, B, V, 0.1; kwargs...)
-        fun = method(φ, (u, p, t) -> A, B, V, 0.1; kwargs...)
+        fun = method(φ, (u, p, t) -> 10A, B, V, 0.1; kwargs...) # The norm of A requires scaling in the matrix exponential
         for i in (integ, fun)
             @test_opt i(x, u, nothing, t, w)
             @inferred i(x, u, nothing, t, w)
             allocated(i, x, u, t, w) = @allocated i(x, u, nothing, t, w)
             allocated(i, x, u, t, w)
-            i === integ && @test allocated(i, x, u, t, w) == 0
+            @test allocated(i, x, u, t, w) == 0
         end
+    end
+end
+
+@testset "modes" begin
+    As, Vs = (A, 2A, 0A), (V, 2V, V[:, SA[2, 1]])
+    mode(u, p, t) = t > 0.5 ? 3 : u[1] > 0 ? 1 : 2
+    allocated(i, x, u, t, w) = @allocated i(x, u, nothing, t, w)
+    for method in (ExponentialEuler, StrangSplitting)
+        integ = method(φ, As, B, Vs, 0.1; kwargs..., mode)
+        ref = method(φ, (u, p, t) -> As[mode(u, p, t)], B, (u, p, t) -> Vs[mode(u, p, t)], 0.1; kwargs...)
+        for (u, t) in ((u, t), (-u, t), (u, 0.48), (u, 0.6)), Ts in (0.1, 0.05)
+            @test @inferred(integ(x, u, nothing, t, w; Ts)) ≈ ref(x, u, nothing, t, w; Ts)
+            @test partially_linear_form(integ, u, nothing, t; Ts).V ≈ partially_linear_form(ref, u, nothing, t; Ts).V
+        end
+        allocated(integ, x, u, t, w)
+        @test allocated(integ, x, u, t, w) == 0
+        @test_throws ArgumentError method(φ, As, B, V, 0.1)
+        @test_throws ArgumentError method(φ, As, B, (V, V), 0.1; mode)
+        @test_throws ArgumentError method(φ, As, B, (V, V, V[:, SA[1]]), 0.1; mode)
     end
 end
 
